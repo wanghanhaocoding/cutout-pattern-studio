@@ -5,19 +5,21 @@
         <h2 class="page-title">系统设置</h2>
         <div class="hint">所有配置与登录态仅保存在你本机（data/ 与独立浏览器目录），不会上传或提交到仓库</div>
       </div>
-      <a-button size="small" :loading="refreshing" @click="loadAll">
-        <template #icon><ReloadOutlined /></template>
-        刷新状态
-      </a-button>
+      <a-space size="small">
+        <a-button size="small" :loading="refreshing" @click="loadAll">
+          <template #icon><ReloadOutlined /></template>
+          刷新状态
+        </a-button>
+        <a-button size="small" type="primary" :loading="savingAll" @click="onSaveAll">
+          保存全部设置
+        </a-button>
+      </a-space>
     </div>
 
     <!-- 卡片 1：浏览器与账号登录 -->
     <a-card size="small" class="section-card">
       <template #title>
         <span>浏览器与登录账号</span>
-      </template>
-      <template #extra>
-        <a-button size="small" type="primary" :loading="savingRuntime" @click="onSaveRuntime">保存此项</a-button>
       </template>
 
       <a-form layout="vertical" size="small">
@@ -124,10 +126,7 @@
         <span>提示词反推（OpenAI 兼容 VLM API）</span>
       </template>
       <template #extra>
-        <a-space size="small">
-          <a-button size="small" :loading="askTesting" @click="onTestAskVlm">测试连接</a-button>
-          <a-button size="small" type="primary" :loading="savingAsk" @click="onSaveAsk">保存此项</a-button>
-        </a-space>
+        <a-button size="small" :loading="askTesting" @click="onTestAskVlm">测试连接</a-button>
       </template>
 
       <a-form layout="vertical" size="small">
@@ -160,7 +159,7 @@
                 v-model:value="askApiKeyInput"
                 :placeholder="askForm.keyConfigured
                   ? `已配置（${askForm.keySource === 'env' ? '环境变量 CUTOUT_ASK_API_KEY' : 'data/ai-config.json'}），留空即不改动`
-                  : '未配置：粘贴后点「保存此项」'"
+                  : '未配置：粘贴后点「保存全部设置」'"
               />
               <div class="field-status">
                 <a-tag :color="askForm.keyConfigured ? 'green' : 'default'">
@@ -202,10 +201,7 @@
         <span>工作目录与反推并发</span>
       </template>
       <template #extra>
-        <a-space size="small">
-          <a-button size="small" @click="resetDirs">恢复默认</a-button>
-          <a-button size="small" type="primary" :loading="savingDirs" @click="onSaveDirs">保存此项</a-button>
-        </a-space>
+        <a-button size="small" @click="resetDirs">恢复默认目录</a-button>
       </template>
 
       <a-form layout="vertical" size="small">
@@ -258,6 +254,12 @@
         />
       </a-form>
     </a-card>
+
+    <!-- 底部统一保存栏 -->
+    <div class="save-footer">
+      <span class="hint">修改任意配置后点击右侧按钮统一保存</span>
+      <a-button type="primary" :loading="savingAll" @click="onSaveAll">保存全部设置</a-button>
+    </div>
   </div>
 </template>
 
@@ -275,6 +277,7 @@ import {
 
 let uidSeq = 1;
 const refreshing = ref(false);
+const savingAll = ref(false);
 
 /* ── 1. 浏览器与账号 ── */
 const savingRuntime = ref(false);
@@ -623,6 +626,70 @@ async function openDir(kind) {
   }
 }
 
+async function onSaveAll() {
+  savingAll.value = true;
+  try {
+    const [rtRes, askRes, dirRes] = await Promise.all([
+      saveRuntimeSettings({
+        chromePath: runtimeForm.chromePath,
+        taojinEnabled: runtimeForm.taojinEnabled,
+        taojinProfile: runtimeForm.taojinProfile,
+        taojinPort: runtimeForm.taojinPort,
+        doubaoAccounts: doubaoDraft.value.map(({ id, label, profile, port }) => ({ id, label, profile, port })),
+      }),
+      saveCutoutAskConfig({
+        baseUrl: askForm.baseUrl,
+        model: askForm.model,
+        reasoningEffort: askForm.reasoningEffort,
+        ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
+      }),
+      saveCutoutSettings({
+        inputDir: dirsForm.inputDir,
+        outDir: dirsForm.outDir,
+        promptDir: dirsForm.promptDir,
+        askConcurrency: dirsForm.askConcurrency,
+      }),
+    ]);
+
+    Object.assign(runtimeForm, rtRes.runtime ?? {});
+    detectedChrome.value = rtRes?.detectedChrome ?? '';
+    effectiveChrome.value = rtRes?.effectiveChrome ?? '';
+    chromeExists.value = !!rtRes?.chromeExists;
+    doubaoDraft.value = (rtRes?.doubaoAccounts ?? []).map((a) => ({
+      _uid: uidSeq++,
+      id: a.id,
+      label: a.label,
+      profile: a.profile,
+      port: a.port,
+    }));
+
+    Object.assign(askForm, {
+      baseUrl: askRes?.baseUrl ?? askForm.baseUrl,
+      model: askRes?.model ?? askForm.model,
+      reasoningEffort: askRes?.reasoningEffort ?? askForm.reasoningEffort,
+      keyConfigured: !!askRes?.keyConfigured,
+      keySource: askRes?.keySource ?? null,
+      missing: askRes?.missing ?? [],
+    });
+    askApiKeyInput.value = '';
+
+    Object.assign(dirsForm, dirRes?.settings ?? {});
+    dirsMoved.value = dirRes?.moved ?? [];
+
+    const warns = [];
+    if (askForm.missing?.length) warns.push(`VLM 反推仍缺：${askForm.missing.join(' / ')}`);
+    if (dirsMoved.value.length) warns.push(`${dirsMoved.value.length} 个目录已变更（旧文件不自动搬移）`);
+    if (warns.length) message.warning(`已保存，但请注意：${warns.join('；')}`);
+    else message.success('全部设置已保存');
+
+    await loadLiveStatuses();
+  } catch (e) {
+    message.error('保存失败：' + (e?.message ?? e));
+  } finally {
+    savingAll.value = false;
+  }
+}
+
 async function loadAll() {
   refreshing.value = true;
   try {
@@ -719,5 +786,17 @@ onMounted(loadAll);
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.save-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #ffffff;
+  border: 1px solid #e8ecf2;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 </style>
