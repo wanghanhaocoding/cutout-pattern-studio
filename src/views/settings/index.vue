@@ -171,10 +171,10 @@
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="8">
-            <a-form-item label="推理强度" help="不支持该字段的模型会自动忽略">
+            <a-form-item label="推理强度" help="OpenAI 标准 /models 不返回档位列表；已内置全档位，若中转站返回了该模型档位会自动同步">
               <a-select
                 v-model:value="askForm.reasoningEffort"
-                :options="(askReasoningEfforts.length ? askReasoningEfforts : ['low', 'medium', 'high']).map((v) => ({ value: v, label: v }))"
+                :options="reasoningEffortOptions"
               />
             </a-form-item>
           </a-col>
@@ -447,9 +447,10 @@ const savingAsk = ref(false);
 const askTesting = ref(false);
 const askModelsLoading = ref(false);
 const askModels = ref([]);
+const askModelEfforts = reactive({});
 const askTestResult = ref(null);
 const askApiKeyInput = ref('');
-const askReasoningEfforts = ref([]);
+const askReasoningEfforts = ref(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const askForm = reactive({
   baseUrl: '',
   model: '',
@@ -457,6 +458,26 @@ const askForm = reactive({
   keyConfigured: false,
   keySource: null,
   missing: [],
+});
+const EFFORT_LABELS = {
+  '': '不传（跟随模型默认）',
+  none: 'none（关闭推理）',
+  minimal: 'minimal（极低）',
+  low: 'low（低）',
+  medium: 'medium（中）',
+  high: 'high（高）',
+  xhigh: 'xhigh（超高）',
+};
+const reasoningEffortOptions = computed(() => {
+  const modelKey = String(askForm.model ?? '').trim();
+  const specific = modelKey && Array.isArray(askModelEfforts[modelKey]) && askModelEfforts[modelKey].length
+    ? ['', ...askModelEfforts[modelKey]]
+    : (askReasoningEfforts.value.length ? askReasoningEfforts.value : ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+  const merged = [...new Set(specific)];
+  if (askForm.reasoningEffort !== undefined && !merged.includes(askForm.reasoningEffort)) {
+    merged.push(askForm.reasoningEffort);
+  }
+  return merged.map((v) => ({ value: v, label: EFFORT_LABELS[v] ?? v }));
 });
 const filteredModelOptions = computed(() => {
   const q = String(askForm.model ?? '').trim().toLowerCase();
@@ -472,10 +493,13 @@ async function onFetchAskModels() {
       ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
     });
     askModels.value = Array.isArray(r?.models) ? r.models : [];
+    for (const k of Object.keys(askModelEfforts)) delete askModelEfforts[k];
+    Object.assign(askModelEfforts, r?.modelEfforts ?? {});
     if (r?.baseUrl && r.baseUrl !== askForm.baseUrl) {
       askForm.baseUrl = r.baseUrl;
     }
-    message.success(`已获取 ${askModels.value.length} 个模型，点击输入框即可搜索选择`);
+    const hasMeta = Object.keys(askModelEfforts).length > 0;
+    message.success(`已获取 ${askModels.value.length} 个模型${hasMeta ? '（含推理强度档位）' : ''}，点击输入框即可搜索选择`);
   } catch (e) {
     message.error(String(e?.message ?? e));
   } finally {

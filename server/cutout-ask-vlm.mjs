@@ -25,22 +25,20 @@ export const CUTOUT_ASK_CHANNELS = Object.freeze([
 ]);
 export const DEFAULT_CUTOUT_ASK_CHANNEL = 'vlm';
 
-/** 推理强度档位：对应主流 OpenAI 兼容协议的 reasoning_effort 取值 */
-export const REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high']);
+/** 推理强度档位：覆盖主流 OpenAI 兼容协议取值（空串 = 不传该字段，跟随模型默认） */
+export const REASONING_EFFORTS = Object.freeze(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 export const DEFAULT_REASONING_EFFORT = 'medium';
 
 const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.bmp': 'image/bmp',
 };
 
-function channelOf(raw) {
-  const v = String(raw ?? '').trim().toLowerCase();
-  return CUTOUT_ASK_CHANNELS.some((c) => c.value === v) ? v : DEFAULT_CUTOUT_ASK_CHANNEL;
-}
-
 function effortOf(raw, fallback = DEFAULT_REASONING_EFFORT) {
-  const v = String(raw ?? '').trim().toLowerCase();
-  return REASONING_EFFORTS.includes(v) ? v : fallback;
+  if (raw === undefined || raw === null) return fallback;
+  const v = String(raw).trim().toLowerCase();
+  if (v === '') return '';
+  // 允许白名单及合法的自定义档位名（如未来模型的 max/ultra），避免新档位被硬编码拦掉
+  return /^[a-z0-9_-]{1,24}$/.test(v) ? v : fallback;
 }
 
 /**
@@ -80,7 +78,11 @@ export function resolveCutoutAskConfig() {
   const apiKeyFile = fileOf('cutoutAskApiKey');
   const apiKey = apiKeyEnv || apiKeyFile || null;
   const keySource = apiKeyEnv ? 'env' : (apiKeyFile ? 'file' : null);
-  const reasoningEffort = effortOf(pick('CUTOUT_ASK_REASONING_EFFORT', 'cutoutAskReasoningEffort'));
+  const effortEnv = process.env.CUTOUT_ASK_REASONING_EFFORT;
+  const effortFile = cfg?.cutoutAskReasoningEffort;
+  const reasoningEffort = effortEnv !== undefined
+    ? effortOf(effortEnv, DEFAULT_REASONING_EFFORT)
+    : (effortFile !== undefined ? effortOf(effortFile, DEFAULT_REASONING_EFFORT) : DEFAULT_REASONING_EFFORT);
   const timeoutMs = Number(pick('CUTOUT_ASK_TIMEOUT_MS', 'cutoutAskTimeoutMs')) || 120000;
 
   const missing = [];
@@ -372,13 +374,28 @@ export async function listCutoutAskModels(override = {}) {
   const rawList = Array.isArray(json?.data)
     ? json.data
     : (Array.isArray(json?.models) ? json.models : (Array.isArray(json) ? json : []));
-  const models = [...new Set(
-    rawList
-      .map((item) => (typeof item === 'string' ? item : String(item?.id ?? item?.name ?? '')).trim())
-      .filter(Boolean),
-  )].sort((a, b) => a.localeCompare(b));
+  const modelEfforts = {};
+  const modelIds = [];
+  for (const item of rawList) {
+    const id = (typeof item === 'string' ? item : String(item?.id ?? item?.name ?? '')).trim();
+    if (!id) continue;
+    modelIds.push(id);
+    if (item && typeof item === 'object') {
+      const cand = item.reasoning_efforts
+        ?? item.supported_reasoning_efforts
+        ?? item.reasoning_effort_levels
+        ?? item.capabilities?.reasoning_efforts
+        ?? item.capabilities?.reasoning_effort
+        ?? null;
+      if (Array.isArray(cand) && cand.length) {
+        const cleaned = [...new Set(cand.map((x) => String(x ?? '').trim().toLowerCase()).filter((x) => /^[a-z0-9_-]{1,24}$/.test(x)))];
+        if (cleaned.length) modelEfforts[id] = cleaned;
+      }
+    }
+  }
+  const models = [...new Set(modelIds)].sort((a, b) => a.localeCompare(b));
   if (!models.length) {
     throw new Error('接口返回成功但模型列表为空，请手动输入模型名');
   }
-  return { ok: true, models, baseUrl: usedBase };
+  return { ok: true, models, modelEfforts, baseUrl: usedBase };
 }
