@@ -22,7 +22,7 @@ import { cutoutDirs, loadCutoutSettings, saveCutoutSettings, SETTINGS_DEFAULTS, 
 import { outputNameIn as cutoutOutputNameIn, outputCandidates as cutoutOutputCandidates, contentTypeOf as cutoutContentTypeOf } from './cutout-output.mjs';
 import { runCutoutProbe } from './cutout-probe.mjs';
 import { pullState, runPull, savePullConfig, openTaojinOrders } from './cutout-pull.mjs';
-import { cutoutAskConfigStatus, saveCutoutAskConfig, testCutoutAskVlm, CUTOUT_ASK_CHANNELS, REASONING_EFFORTS } from './cutout-ask-vlm.mjs';
+import { cutoutAskConfigStatus, saveCutoutAskConfig, testCutoutAskVlm, listCutoutAskModels, CUTOUT_ASK_CHANNELS, REASONING_EFFORTS } from './cutout-ask-vlm.mjs';
 import { skcRegistrySummary } from './cutout-skc.mjs';
 import { loadRatios, saveRatio, ratioFor } from './cutout-ratio.mjs';
 import { loadBleed, setBleedFlag, setBleedMode, BLEED_MODES, DEFAULT_BLEED_MODE, applyBleed, removeBleed, orderDimsMap, nobleedFileFor, nobleedCandidates, BLEED_CM } from './cutout-bleed.mjs';
@@ -686,6 +686,13 @@ const routes = {
   async 'POST /api/cutout/ask-config/test'(url, params, body = {}) {
     try {
       return await testCutoutAskVlm(body);
+    } catch (e) {
+      throw new ApiError(400, String(e?.message ?? e));
+    }
+  },
+  async 'POST /api/cutout/ask-config/models'(url, params, body = {}) {
+    try {
+      return await listCutoutAskModels(body);
     } catch (e) {
       throw new ApiError(400, String(e?.message ?? e));
     }

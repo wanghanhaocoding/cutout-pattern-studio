@@ -138,8 +138,17 @@
             </a-form-item>
           </a-col>
           <a-col :xs="24" :sm="10">
-            <a-form-item label="反推模型">
-              <a-input v-model:value="askForm.model" placeholder="例如 gpt-4o / qwen-vl-max" />
+            <a-form-item label="反推模型" help="点「获取模型」按地址和 Key 拉取列表，也可直接手输">
+              <div class="model-picker">
+                <a-auto-complete
+                  v-model:value="askForm.model"
+                  :options="filteredModelOptions"
+                  placeholder="例如 gpt-4o / qwen-vl-max"
+                  allow-clear
+                  style="flex: 1; min-width: 0"
+                />
+                <a-button size="small" :loading="askModelsLoading" @click="onFetchAskModels">获取模型</a-button>
+              </div>
             </a-form-item>
           </a-col>
         </a-row>
@@ -253,14 +262,14 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue';
 import {
   fetchRuntimeSettings, saveRuntimeSettings,
   fetchDoubaoAccounts, openDoubaoWindow,
   fetchCutoutPullStatus, openTaojinLogin,
-  fetchCutoutAskConfig, saveCutoutAskConfig, testCutoutAskConfig,
+  fetchCutoutAskConfig, saveCutoutAskConfig, testCutoutAskConfig, fetchCutoutAskModels,
   fetchCutoutSettings, saveCutoutSettings, openCutoutFolder,
 } from '@/api/temu';
 
@@ -436,6 +445,8 @@ async function openTaojinWindow() {
 /* ── 2. 提示词反推（VLM API） ── */
 const savingAsk = ref(false);
 const askTesting = ref(false);
+const askModelsLoading = ref(false);
+const askModels = ref([]);
 const askTestResult = ref(null);
 const askApiKeyInput = ref('');
 const askReasoningEfforts = ref([]);
@@ -447,6 +458,27 @@ const askForm = reactive({
   keySource: null,
   missing: [],
 });
+const filteredModelOptions = computed(() => {
+  const q = String(askForm.model ?? '').trim().toLowerCase();
+  const list = q ? askModels.value.filter((m) => m.toLowerCase().includes(q)) : askModels.value;
+  return list.slice(0, 100).map((m) => ({ value: m }));
+});
+
+async function onFetchAskModels() {
+  askModelsLoading.value = true;
+  try {
+    const r = await fetchCutoutAskModels({
+      baseUrl: askForm.baseUrl,
+      ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
+    });
+    askModels.value = Array.isArray(r?.models) ? r.models : [];
+    message.success(`已获取 ${askModels.value.length} 个模型，点击输入框即可搜索选择`);
+  } catch (e) {
+    message.error(String(e?.message ?? e));
+  } finally {
+    askModelsLoading.value = false;
+  }
+}
 
 async function loadAsk() {
   const r = await fetchCutoutAskConfig();
@@ -654,5 +686,11 @@ onMounted(loadAll);
   font-size: 13px;
   font-weight: 500;
   color: #1f2937;
+}
+
+.model-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 </style>

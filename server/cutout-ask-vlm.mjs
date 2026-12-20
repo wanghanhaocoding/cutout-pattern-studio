@@ -291,3 +291,56 @@ export async function testCutoutAskVlm(override = {}) {
   if (!reply) throw new Error('接口已返回 200，但未读取到回复内容（请确认是否为 OpenAI 兼容协议）');
   return { ok: true, model: json?.model || model, ms, reply: reply.slice(0, 80) };
 }
+
+/**
+ * 从 OpenAI 兼容端点拉取可用模型列表：GET {baseUrl}/models。
+ * 支持传入表单里尚未保存的 baseUrl / apiKey；apiKey 留空时自动复用已保存或环境变量密钥。
+ */
+export async function listCutoutAskModels(override = {}) {
+  const saved = resolveCutoutAskConfig();
+  const o = override && typeof override === 'object' ? override : {};
+  const baseUrl = String(o.baseUrl !== undefined ? o.baseUrl : saved.baseUrl ?? '').trim().replace(/\/+$/, '');
+  const apiKey = String(o.apiKey ?? '').trim() || saved.apiKey || '';
+
+  const missing = [];
+  if (!baseUrl) missing.push('VLM API 地址');
+  if (!apiKey) missing.push('反推 API Key');
+  if (missing.length) {
+    throw new Error(`无法拉取模型（缺 ${missing.join(' / ')}）`);
+  }
+
+  const endpoint = `${baseUrl}/models`;
+  let res;
+  try {
+    res = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) {
+    throw new Error(`连接失败：${e.name === 'TimeoutError' ? '超时（15s）' : e.message}`);
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    const why = text.replace(/\s+/g, ' ').slice(0, 220);
+    throw new Error(`拉取模型失败（HTTP ${res.status}）：${why}`);
+  }
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(`返回的不是 JSON：${text.replace(/\s+/g, ' ').slice(0, 160)}`);
+  }
+  const rawList = Array.isArray(json?.data)
+    ? json.data
+    : (Array.isArray(json?.models) ? json.models : (Array.isArray(json) ? json : []));
+  const models = [...new Set(
+    rawList
+      .map((item) => (typeof item === 'string' ? item : String(item?.id ?? item?.name ?? '')).trim())
+      .filter(Boolean),
+  )].sort((a, b) => a.localeCompare(b));
+  if (!models.length) {
+    throw new Error('接口返回成功但模型列表为空，请手动输入模型名');
+  }
+  return { ok: true, models };
+}
