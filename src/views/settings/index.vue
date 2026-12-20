@@ -118,87 +118,72 @@
       </a-form>
     </a-card>
 
-    <!-- 卡片 2：提示词反推通道 -->
+    <!-- 卡片 2：提示词反推（VLM API） -->
     <a-card size="small" class="section-card">
       <template #title>
-        <span>提示词反推通道（看图写提示词）</span>
+        <span>提示词反推（OpenAI 兼容 VLM API）</span>
       </template>
       <template #extra>
         <a-space size="small">
-          <a-button v-if="askForm.channel === 'vlm'" size="small" :loading="askTesting" @click="onTestAskVlm">测试连接</a-button>
+          <a-button size="small" :loading="askTesting" @click="onTestAskVlm">测试连接</a-button>
           <a-button size="small" type="primary" :loading="savingAsk" @click="onSaveAsk">保存此项</a-button>
         </a-space>
       </template>
 
       <a-form layout="vertical" size="small">
-        <a-form-item label="反推通道">
-          <a-select
-            v-model:value="askForm.channel"
-            :options="askChannels.length ? askChannels : [
-              { value: 'codex', label: 'Codex CLI（本机订阅，默认）' },
-              { value: 'vlm', label: '外部 VLM API（OpenAI 兼容协议）' },
-            ]"
-          />
-          <div class="hint" style="margin-top: 4px">
-            未安装本机 Codex CLI 的用户，推荐切换为「外部 VLM API」并填写 OpenAI 兼容视觉模型（如 gpt-4o / qwen-vl-max）。
-          </div>
-        </a-form-item>
+        <a-row :gutter="12">
+          <a-col :xs="24" :sm="14">
+            <a-form-item label="VLM API 地址" help="OpenAI 兼容协议：POST {地址}/chat/completions">
+              <a-input v-model:value="askForm.baseUrl" placeholder="例如 https://api.example.com/v1" />
+            </a-form-item>
+          </a-col>
+          <a-col :xs="24" :sm="10">
+            <a-form-item label="反推模型">
+              <a-input v-model:value="askForm.model" placeholder="例如 gpt-4o / qwen-vl-max" />
+            </a-form-item>
+          </a-col>
+        </a-row>
 
-        <template v-if="askForm.channel === 'vlm'">
-          <a-row :gutter="12">
-            <a-col :xs="24" :sm="14">
-              <a-form-item label="外部 VLM API 地址" help="OpenAI 兼容协议：POST {地址}/chat/completions">
-                <a-input v-model:value="askForm.baseUrl" placeholder="例如 https://api.example.com/v1" />
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="10">
-              <a-form-item label="反推模型">
-                <a-input v-model:value="askForm.model" placeholder="例如 gpt-4o / qwen-vl-max" />
-              </a-form-item>
-            </a-col>
-          </a-row>
+        <a-row :gutter="12">
+          <a-col :xs="24" :sm="16">
+            <a-form-item label="反推 API Key">
+              <a-input-password
+                v-model:value="askApiKeyInput"
+                :placeholder="askForm.keyConfigured
+                  ? `已配置（${askForm.keySource === 'env' ? '环境变量 CUTOUT_ASK_API_KEY' : 'data/ai-config.json'}），留空即不改动`
+                  : '未配置：粘贴后点「保存此项」'"
+              />
+              <div class="field-status">
+                <a-tag :color="askForm.keyConfigured ? 'green' : 'default'">
+                  {{ askForm.keyConfigured ? '已配置' : '未配置' }}
+                </a-tag>
+                <span class="hint">密钥仅存本地 0600 文件，界面绝不回显明文</span>
+              </div>
+            </a-form-item>
+          </a-col>
+          <a-col :xs="24" :sm="8">
+            <a-form-item label="推理强度" help="不支持该字段的模型会自动忽略">
+              <a-select
+                v-model:value="askForm.reasoningEffort"
+                :options="(askReasoningEfforts.length ? askReasoningEfforts : ['low', 'medium', 'high']).map((v) => ({ value: v, label: v }))"
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
 
-          <a-row :gutter="12">
-            <a-col :xs="24" :sm="16">
-              <a-form-item label="反推 API Key">
-                <a-input-password
-                  v-model:value="askApiKeyInput"
-                  :placeholder="askForm.keyConfigured
-                    ? `已配置（${askForm.keySource === 'env' ? '环境变量 CUTOUT_ASK_API_KEY' : 'data/ai-config.json'}），留空即不改动`
-                    : '未配置：粘贴后点「保存此项」'"
-                />
-                <div class="field-status">
-                  <a-tag :color="askForm.keyConfigured ? 'green' : 'default'">
-                    {{ askForm.keyConfigured ? '已配置' : '未配置' }}
-                  </a-tag>
-                  <span class="hint">密钥仅存本地 0600 文件，界面绝不回显明文</span>
-                </div>
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="8">
-              <a-form-item label="推理强度" help="不支持该字段的模型会自动忽略">
-                <a-select
-                  v-model:value="askForm.reasoningEffort"
-                  :options="(askReasoningEfforts.length ? askReasoningEfforts : ['low', 'medium', 'high']).map((v) => ({ value: v, label: v }))"
-                />
-              </a-form-item>
-            </a-col>
-          </a-row>
-
-          <a-alert
-            v-if="askTestResult"
-            :type="askTestResult.ok ? 'success' : 'error'"
-            show-icon
-            :message="askTestResult.message"
-            style="margin-bottom: 8px"
-          />
-          <a-alert
-            v-if="askForm.missing?.length"
-            type="warning"
-            show-icon
-            :message="`外部 VLM 配置未完整，当前缺：${askForm.missing.join(' / ')}`"
-          />
-        </template>
+        <a-alert
+          v-if="askTestResult"
+          :type="askTestResult.ok ? 'success' : 'error'"
+          show-icon
+          :message="askTestResult.message"
+          style="margin-bottom: 8px"
+        />
+        <a-alert
+          v-if="askForm.missing?.length"
+          type="warning"
+          show-icon
+          :message="`VLM 反推配置未完整，当前缺：${askForm.missing.join(' / ')}`"
+        />
       </a-form>
     </a-card>
 
@@ -448,15 +433,13 @@ async function openTaojinWindow() {
   }
 }
 
-/* ── 2. 提示词反推通道 ── */
+/* ── 2. 提示词反推（VLM API） ── */
 const savingAsk = ref(false);
 const askTesting = ref(false);
 const askTestResult = ref(null);
 const askApiKeyInput = ref('');
-const askChannels = ref([]);
 const askReasoningEfforts = ref([]);
 const askForm = reactive({
-  channel: 'codex',
   baseUrl: '',
   model: '',
   reasoningEffort: 'medium',
@@ -468,7 +451,6 @@ const askForm = reactive({
 async function loadAsk() {
   const r = await fetchCutoutAskConfig();
   Object.assign(askForm, {
-    channel: r?.channel ?? 'codex',
     baseUrl: r?.baseUrl ?? '',
     model: r?.model ?? '',
     reasoningEffort: r?.reasoningEffort ?? 'medium',
@@ -476,7 +458,6 @@ async function loadAsk() {
     keySource: r?.keySource ?? null,
     missing: r?.missing ?? [],
   });
-  askChannels.value = r?.channels ?? [];
   askReasoningEfforts.value = r?.reasoningEfforts ?? [];
 }
 
@@ -484,14 +465,12 @@ async function onSaveAsk() {
   savingAsk.value = true;
   try {
     const r = await saveCutoutAskConfig({
-      channel: askForm.channel,
       baseUrl: askForm.baseUrl,
       model: askForm.model,
       reasoningEffort: askForm.reasoningEffort,
       ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
     });
     Object.assign(askForm, {
-      channel: r?.channel ?? askForm.channel,
       baseUrl: r?.baseUrl ?? askForm.baseUrl,
       model: r?.model ?? askForm.model,
       reasoningEffort: r?.reasoningEffort ?? askForm.reasoningEffort,
@@ -500,10 +479,10 @@ async function onSaveAsk() {
       missing: r?.missing ?? [],
     });
     askApiKeyInput.value = '';
-    if (askForm.channel === 'vlm' && askForm.missing?.length) {
-      message.warning(`已保存，但外部 VLM 仍缺：${askForm.missing.join(' / ')}`);
+    if (askForm.missing?.length) {
+      message.warning(`已保存，但 VLM 反推仍缺：${askForm.missing.join(' / ')}`);
     } else {
-      message.success('反推配置已保存');
+      message.success('VLM 反推配置已保存');
     }
   } catch (e) {
     message.error('保存失败：' + (e?.message ?? e));

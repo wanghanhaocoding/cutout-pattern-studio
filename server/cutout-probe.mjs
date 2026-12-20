@@ -22,7 +22,7 @@ import { cutoutDirs } from './cutout-settings.mjs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { askCodex } from './pod-image/prompt.mjs';
+import { askVlm } from './cutout-ask-vlm.mjs';
 import { generateOne, doubaoStatus } from './doubao-web.mjs';
 import {
   ASK_FOR_CUTOUT, BG_TEXT, CUTOUT_TEMPLATE, PROBE_EVIDENCE, TEMPLATE_FILE, DEFAULT_IN_DIR, IMAGE_EXTS,
@@ -286,7 +286,7 @@ export async function runCutoutProbe({ imagePath, outDir = PROBE_DEFAULT_OUT, on
     free: true,
     costApproxCny: 0,
     image: imagePath ? path.basename(imagePath) : null,
-    promptMode: 'codex',
+    promptMode: 'vlm',
     background: 'transparent',
     colorType: null,
     alphaChannel: null,
@@ -321,8 +321,8 @@ export async function runCutoutProbe({ imagePath, outDir = PROBE_DEFAULT_OUT, on
     if (!fs.existsSync(src)) throw new Error(`样图不存在：${src}`);
     evidence.image = path.basename(src);
 
-    step('Codex 正在看图反推商品描述…');
-    const detail = await askCodex({ imagePath: src, ask: ASK_FOR_CUTOUT });
+    step('VLM 正在看图反推商品描述…');
+    const detail = await askVlm({ imagePath: src, ask: ASK_FOR_CUTOUT });
     const prompt = templateText()
       .replaceAll('{{SUBJECT}}', '商品')
       .replaceAll('{{DETAIL}}', detail)

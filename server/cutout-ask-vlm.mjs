@@ -1,23 +1,16 @@
 /**
- * 自动抠图 · 反推提示词的「外部 VLM API」通道
+ * 批量抠图 · 提示词反推通道（OpenAI 兼容 VLM API）
  *
- * 背景：反推（看商品原图写提示词）原来只有一条路——本机已登录的 Codex CLI 订阅
- * （见 server/pod-image/prompt.mjs 的 askCodex）。本模块加第二条路：直接调一个
- * OpenAI 兼容协议的视觉模型 API（地址/Key/模型/推理强度都可配），不依赖本机装没装
- * Codex、也不占它的订阅额度。两条路通过 server/cutout-task.mjs 的 `askers` 注册表
- * 切换（`asker: 'codex' | 'vlm'`），互不影响、互为备选。
+ * 直接调用可配置（地址 / Key / 模型 / 推理强度）的 OpenAI 兼容视觉模型 API 看图写提示词。
  *
  * 配置存放：沿用 server/pod-image/config.mjs 的 data/ai-config.json（0o600，同一份
- * 「AI 密钥」文件；Ark Key、ai-judge 的 VLM 判定 Key 也存在这里，字段名各不相同、
- * 互不冲突）。字段：
- *   cutoutAskChannel         —— 'codex'（默认）| 'vlm'
+ * 「AI 密钥」文件）。字段：
  *   cutoutAskBaseUrl         —— 反推 API 地址（OpenAI 兼容：POST {baseUrl}/chat/completions）
  *   cutoutAskModel           —— 反推用的模型名
  *   cutoutAskReasoningEffort —— 推理强度：'low' | 'medium'（默认）| 'high'
  *   cutoutAskApiKey          —— 反推 API Key（绝不回显明文，只回「配没配」）
- * 优先级同 resolveArkKey：环境变量 > 配置文件 > 默认值
- * （CUTOUT_ASK_CHANNEL / CUTOUT_ASK_BASE_URL / CUTOUT_ASK_MODEL /
- *   CUTOUT_ASK_REASONING_EFFORT / CUTOUT_ASK_API_KEY）。
+ * 优先级：环境变量 > 配置文件 > 默认值
+ * （CUTOUT_ASK_BASE_URL / CUTOUT_ASK_MODEL / CUTOUT_ASK_REASONING_EFFORT / CUTOUT_ASK_API_KEY）。
  */
 
 import fs from 'node:fs';
@@ -26,12 +19,11 @@ import path from 'node:path';
 import { readConfigFile, AI_CONFIG_FILE, ensureAiConfigFile } from './pod-image/config.mjs';
 import { isUpstreamTransient, UPSTREAM_TRANSIENT } from './pod-image/prompt.mjs';
 
-/** 可选反推通道（顺序即前端 select 的展示顺序） */
+/** 反推通道（仅保留外部 VLM API） */
 export const CUTOUT_ASK_CHANNELS = Object.freeze([
-  { value: 'codex', label: 'Codex CLI（本机订阅，默认，看图写反推）' },
-  { value: 'vlm', label: '外部 VLM API（OpenAI 兼容协议，需配置地址 / Key / 模型 / 推理强度）' },
+  { value: 'vlm', label: '外部 VLM API（OpenAI 兼容协议）' },
 ]);
-export const DEFAULT_CUTOUT_ASK_CHANNEL = 'codex';
+export const DEFAULT_CUTOUT_ASK_CHANNEL = 'vlm';
 
 /** 推理强度档位：对应主流 OpenAI 兼容协议的 reasoning_effort 取值 */
 export const REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high']);
@@ -62,7 +54,7 @@ export function resolveCutoutAskConfig() {
   const fileOf = (k) => String(cfg?.[k] ?? '').trim();
   const pick = (ek, fk) => envOf(ek) || fileOf(fk);
 
-  const channel = channelOf(pick('CUTOUT_ASK_CHANNEL', 'cutoutAskChannel'));
+  const channel = DEFAULT_CUTOUT_ASK_CHANNEL;
   const baseUrl = pick('CUTOUT_ASK_BASE_URL', 'cutoutAskBaseUrl').replace(/\/+$/, '');
   const model = pick('CUTOUT_ASK_MODEL', 'cutoutAskModel');
   const apiKeyEnv = envOf('CUTOUT_ASK_API_KEY');
@@ -72,13 +64,10 @@ export function resolveCutoutAskConfig() {
   const reasoningEffort = effortOf(pick('CUTOUT_ASK_REASONING_EFFORT', 'cutoutAskReasoningEffort'));
   const timeoutMs = Number(pick('CUTOUT_ASK_TIMEOUT_MS', 'cutoutAskTimeoutMs')) || 120000;
 
-  // 只有真选了 vlm 通道才要求配齐；留在 codex 通道时不逼着人填一堆用不上的字段
   const missing = [];
-  if (channel === 'vlm') {
-    if (!baseUrl) missing.push('反推 API 地址');
-    if (!apiKey) missing.push('反推 API Key');
-    if (!model) missing.push('反推模型');
-  }
+  if (!baseUrl) missing.push('反推 API 地址');
+  if (!apiKey) missing.push('反推 API Key');
+  if (!model) missing.push('反推模型');
   return {
     channel, baseUrl, model, apiKey, keySource, reasoningEffort, timeoutMs, missing, configured: missing.length === 0,
   };
@@ -95,8 +84,8 @@ export function cutoutAskConfigStatus() {
     keyConfigured: !!c.apiKey,
     keySource: c.keySource,
     missing: c.missing,
-    hint: c.channel === 'vlm' && c.missing.length
-      ? `外部 VLM 反推通道未配置完整（缺 ${c.missing.join(' / ')}）：在「反推配置」里填，或设环境变量 CUTOUT_ASK_BASE_URL / CUTOUT_ASK_API_KEY / CUTOUT_ASK_MODEL`
+    hint: c.missing.length
+      ? `VLM 反推未配置完整（缺 ${c.missing.join(' / ')}）：在「设置」页填写，或设环境变量 CUTOUT_ASK_BASE_URL / CUTOUT_ASK_API_KEY / CUTOUT_ASK_MODEL`
       : null,
   };
 }
@@ -111,7 +100,7 @@ export function saveCutoutAskConfig(patch = {}) {
   try { cfg = readConfigFile(); } catch { cfg = {}; }
   const p = patch && typeof patch === 'object' ? patch : {};
 
-  if (p.channel !== undefined) cfg.cutoutAskChannel = channelOf(p.channel);
+  if (p.channel !== undefined) cfg.cutoutAskChannel = DEFAULT_CUTOUT_ASK_CHANNEL;
   if (p.baseUrl !== undefined) {
     const v = String(p.baseUrl ?? '').trim();
     if (v) cfg.cutoutAskBaseUrl = v; else delete cfg.cutoutAskBaseUrl;
@@ -215,7 +204,7 @@ export async function askVlm({
   if (!cfg.apiKey) missing.push('反推 API Key');
   if (!cfg.model) missing.push('反推模型');
   if (missing.length) {
-    throw new Error(`外部 VLM 反推通道未配置完整（缺 ${missing.join(' / ')}）：请在「抠图配置」里填齐`);
+    throw new Error(`VLM 反推未配置完整（缺 ${missing.join(' / ')}）：请先在「设置」页填齐`);
   }
   const rawImgs = Array.isArray(imagePaths) && imagePaths.length ? imagePaths : [imagePath];
   const imgs = rawImgs.filter(Boolean).map((p) => path.resolve(p));

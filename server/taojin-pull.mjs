@@ -475,7 +475,8 @@ export async function genCutoutPrompts({ outDir = LAST_PULL_DIR, limit, force = 
   if (!index) throw new Error(`${outDir} 里没有 index.json —— 先拉一次订单`);
 
   const template = readTemplate();
-  const { askCodex, buildPrompt } = await import('./pod-image/prompt.mjs');
+  const { buildPrompt } = await import('./pod-image/prompt.mjs');
+  const { askVlm } = await import('./cutout-ask-vlm.mjs');
   const { readImageInfo, ratioOf } = await import('./pod-image/imageinfo.mjs');
 
   const todo = index.images.filter((x) => x.status === 'ok').slice(0, limit ?? undefined);
@@ -491,8 +492,8 @@ export async function genCutoutPrompts({ outDir = LAST_PULL_DIR, limit, force = 
       continue;
     }
     try {
-      onProgress(`提示词 ${i}/${todo.length}：${im.file} — Codex 看图…（约 60s）`);
-      const detail = await askCodex({ imagePath: src });
+      onProgress(`提示词 ${i}/${todo.length}：${im.file} — VLM 看图反推…`);
+      const detail = await askVlm({ imagePath: src });
       const info = readImageInfo(src);
       const subject = im.orders?.[0]?.spec ? `商品图案` : '商品图案';
       const prompt = buildPrompt({
@@ -503,7 +504,7 @@ export async function genCutoutPrompts({ outDir = LAST_PULL_DIR, limit, force = 
         detail,
       });
       fs.writeFileSync(dst, prompt);
-      done.push({ file: im.file, prompt, from: 'codex', width: info.width, height: info.height, ratio: ratioOf(info.width, info.height) });
+      done.push({ file: im.file, prompt, from: 'vlm', width: info.width, height: info.height, ratio: ratioOf(info.width, info.height) });
       onProgress(`提示词 ${i}/${todo.length}：${im.file} — 完成（${prompt.length} 字）`);
     } catch (e) {
       done.push({ file: im.file, error: e.message });

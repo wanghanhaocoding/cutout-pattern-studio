@@ -34,8 +34,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { registerTask } from './task-runner.mjs';
-import { askCodex } from './pod-image/prompt.mjs';
-import { askVlm, resolveCutoutAskConfig, CUTOUT_ASK_CHANNELS, DEFAULT_CUTOUT_ASK_CHANNEL } from './cutout-ask-vlm.mjs';
+import { askVlm, DEFAULT_CUTOUT_ASK_CHANNEL } from './cutout-ask-vlm.mjs';
 import { categoryForImage, categoryAskSuffix, loadCategories } from './cutout-categories.mjs';
 import { refPaths } from './cutout-refs.mjs';
 import { auditOutput, recordAudit, parseRatio, RATIO_TOL } from './cutout-audit.mjs';
@@ -105,7 +104,6 @@ export const PROVIDERS = [
  * 由任务选项 `asker` 选择，调用点统一写成 `askers[cfg.asker](...)`。
  */
 export const askers = {
-  codex: (args) => askCodex(args),
   vlm: (args) => askVlm(args),
 };
 
@@ -215,22 +213,13 @@ export function composeCutoutAsk({ ask, subject = '商品', category } = {}) {
   return buildAsk({ ask, subject }) + categoryAskSuffix(category);
 }
 
-/** 解析任务选项（导出以便值级断言） */
-/** 反推通道字段校验：不在 CUTOUT_ASK_CHANNELS 里的值一律回默认（'codex'） */
-function askerOf(raw) {
-  const v = String(raw ?? '').trim().toLowerCase();
-  return CUTOUT_ASK_CHANNELS.some((c) => c.value === v) ? v : DEFAULT_CUTOUT_ASK_CHANNEL;
-}
-
 export function resolveOptions(options = {}) {
   const o = options ?? {};
   const provider = o.provider === 'ark' ? 'ark' : 'doubao-web';
   return {
     provider,
-    // 反推通道：显式传 options.asker 时按传参，否则跟随反推配置（data/ai-config.json / 环境变量，默认 'codex'）
-    asker: o.asker != null && String(o.asker).trim() !== ''
-      ? askerOf(o.asker)
-      : askerOf(resolveCutoutAskConfig().channel),
+    // 反推通道：统一走外部 VLM API（见 server/cutout-ask-vlm.mjs）
+    asker: DEFAULT_CUTOUT_ASK_CHANNEL,
     inputDir: o.inputDir || DEFAULT_IN_DIR,
     outDir: o.outDir || DEFAULT_OUT_DIR,
     promptDir: o.promptDir || DEFAULT_PROMPT_DIR,
@@ -413,15 +402,8 @@ registerTask({
       options: SUPPORTED_RATIOS.map((r) => ({ value: r, label: r })),
     },
     {
-      name: 'asker',
-      label: '反推通道（看图写提示词）',
-      type: 'select',
-      default: DEFAULT_CUTOUT_ASK_CHANNEL,
-      options: CUTOUT_ASK_CHANNELS,
-    },
-    {
       name: 'askPrompt',
-      label: '给 GPT 的反推指令（留空用默认）',
+      label: '反推指令（留空用默认）',
       type: 'textarea',
       placeholder: '留空 = 用默认指令（server/cutout/ask-template.txt）。可用 {{SUBJECT}} 占位。',
     },
@@ -601,28 +583,25 @@ registerTask({
     const manualPrompt = getManualPrompt(path.basename(src));
     let prompt = manualPrompt || (typeof prefetch === 'string' ? prefetch : (prefetch ? await prefetch : null));
     if (manualPrompt) {
-      engine?.note?.(`用手填提示词（跳过 Codex）：${item.label}`);
+      engine?.note?.(`用手填提示词（跳过反推）：${item.label}`);
       recordTiming(basename, { promptAt: nowIso(), promptSource: 'manual' }, { reset: true });
     } else if (prompt) {
       engine?.note?.(`用预取提示词（跳过重复反推）：${item.label}`);
     } else if (prefetch && preloaded?.aborted) {
-      // 停止任务时反推被中止、没轮到的结算成 null：这里直接放弃，
-      // 不能再补一次 Codex（停止后还花额度，也不该继续起新图）
       return { ok: false, message: '已停止：提示词反推被中止' };
     } else {
       if (extraRefs.length) engine?.note?.(`参考图 ${imagePaths.length} 张（首图 + 自定义 ${extraRefs.length}）`);
-      engine?.note?.(`${cfg.asker === 'vlm' ? '外部 VLM' : 'Codex'} 正在看图：${item.label}`);
+      engine?.note?.(`VLM 正在看图反推：${item.label}`);
       prompt = await askers[cfg.asker]({
         imagePath: src,
         imagePaths,
         ask,
-        // 停止任务时不再继续上游重试（暂停不打断：当前这张按用户要求跑完）
         shouldAbort: () => engine?.isRunning?.() === false,
       });
       engine?.note?.(null);
       if (prompt) recordTiming(basename, { promptAt: nowIso(), promptSource: cfg.asker }, { reset: true });
     }
-    if (!prompt) return { ok: false, message: `提示词为空（${cfg.asker === 'vlm' ? '外部 VLM' : 'Codex'} 没返回内容，重试一次）` };
+    if (!prompt) return { ok: false, message: '提示词为空（VLM 未返回内容，重试一次）' };
 
     if (dryRun) {
       // 演练只写提示词留档（供人复制去豆包手工出图），**绝不碰产物目录**（一个文件也不写）

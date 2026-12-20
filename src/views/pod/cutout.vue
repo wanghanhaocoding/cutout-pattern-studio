@@ -90,11 +90,11 @@
             </template>
           </a-dropdown>
 
-          <a-tooltip :title="`前往「设置」页配置浏览器、账号、目录与反推通道（当前：${askForm.channel === 'vlm' ? '外部 VLM' : 'Codex'}）`">
+          <a-tooltip :title="askMissing.length ? `VLM 反推未配置完整（缺：${askMissing.join(' / ')}），点此前往「设置」页填写` : '前往「设置」页管理浏览器、账号、目录与 VLM 反推'">
             <a-button size="small" @click="goSettings">
               <template #icon><SettingOutlined /></template>
               设置
-              <span class="ask-chip" :class="{ vlm: askForm.channel === 'vlm' }">{{ askForm.channel === 'vlm' ? 'VLM' : 'Codex' }}</span>
+              <span class="ask-chip" :class="askMissing.length ? 'warn' : 'vlm'">{{ askMissing.length ? '待配VLM' : 'VLM' }}</span>
             </a-button>
           </a-tooltip>
         </div>
@@ -358,7 +358,7 @@
               <a-button size="small" type="link" @click="openManualPrompt(record)">
                 {{ record.manualPrompt ? '改手填' : '填提示词' }}
               </a-button>
-              <a-tooltip v-if="record.manualPrompt" title="这一行存了手填提示词：出图直接用它，不调 Codex 反推（清空保存即恢复反推）">
+              <a-tooltip v-if="record.manualPrompt" title="这一行存了手填提示词：出图直接用它，不调 VLM 反推（清空保存即恢复反推）">
                 <a-tag size="small" color="orange">手填 {{ record.manualPrompt.chars }} 字</a-tag>
               </a-tooltip>
             </div>
@@ -387,7 +387,7 @@
           <template v-else-if="column.key === 'promptAt'">
             <template v-if="record.timing?.promptAt">
               <div class="mono">{{ fmtTime(record.timing.promptAt) }}</div>
-              <div class="hint">{{ record.timing.promptSource === 'manual' ? '手填' : (record.timing.promptSource === 'vlm' ? '外部 VLM' : 'Codex 反推') }}</div>
+              <div class="hint">{{ record.timing.promptSource === 'manual' ? '手填' : 'VLM 反推' }}</div>
             </template>
             <span v-else class="hint">—</span>
           </template>
@@ -454,7 +454,7 @@
     >
       <a-alert type="info" show-icon message="怎么生效" style="margin-bottom: 14px">
         <template #description>
-          抠图时按<b>订单规格</b>（如「收纳箱25cm * 25cm * 35cm」）识别品类：命中关键词，就把这段要求拼到 Codex 反推指令后面，优先级高于通用指令。
+          抠图时按<b>订单规格</b>（如「收纳箱25cm * 25cm * 35cm」）识别品类：命中关键词，就把这段要求拼到 VLM 反推指令后面，优先级高于通用指令。
           没匹配到品类的图，仍用原来的通用反推指令。
         </template>
       </a-alert>
@@ -606,14 +606,14 @@
           type="info"
           show-icon
           style="margin-bottom: 10px"
-          message="存了这段就直接拿它出图：不调 Codex 反推（不花额度、不用等）。清空保存 = 恢复反推。"
+          message="存了这段就直接拿它出图：不调 VLM 反推（不花额度、不用等）。清空保存 = 恢复反推。"
         />
         <a-textarea v-model:value="manualText" :rows="12" placeholder="把提示词粘进来（会原样发给豆包，末尾自动补出图比例）" />
         <div class="hint" style="margin-top: 6px">{{ manualText.length }} 字</div>
         <a-space style="margin-top: 12px">
           <a-button type="primary" :loading="manualSaving" @click="saveManualOnly">保存</a-button>
           <a-button :loading="manualSaving" @click="saveManualAndRun">保存并出图</a-button>
-          <a-popconfirm title="清除这张的手填提示词？（之后回到 Codex 反推）" @confirm="clearManual">
+          <a-popconfirm title="清除这张的手填提示词？（之后回到 VLM 反推）" @confirm="clearManual">
             <a-button danger :disabled="!manualRow.manualPrompt">清除</a-button>
           </a-popconfirm>
           <a-button @click="manualModalOpen = false">关闭</a-button>
@@ -850,8 +850,8 @@ const items = ref([]);
 /** 表格多选：只存 name（row-key），批量删除靠它 */
 const selectedNames = ref([]);
 /** 表格当前页码：原图缩略只预拉当前页，靠 @change 回填 */
-const askForm = reactive({ channel: 'codex' });
-const askChannelLabel = computed(() => (askForm.channel === 'vlm' ? '外部 VLM 反推' : 'Codex 反推'));
+const askMissing = ref([]);
+const askChannelLabel = computed(() => 'VLM 反推');
 const taojinEnabled = ref(true);
 
 function goSettings() {
@@ -936,7 +936,7 @@ async function sendToSwap(record) {
 async function loadAskConfig() {
   try {
     const r = await fetchCutoutAskConfig();
-    askForm.channel = r?.channel ?? 'codex';
+    askMissing.value = Array.isArray(r?.missing) ? r.missing : [];
   } catch { /* 读不到配置不阻断页面 */ }
 }
 
@@ -1288,7 +1288,7 @@ async function uploadRefFiles(record, files) {
     }
   }
   if (ok) {
-    message.success(`已添加 ${ok} 张参考图（重抠时 Codex 与豆包都会一起看）`);
+    message.success(`已添加 ${ok} 张参考图（重抠时 VLM 与豆包都会一起看）`);
     if (pasteTarget.value?.name === record.name) pasteTarget.value = null;
     await poll();
   }
@@ -1488,7 +1488,7 @@ async function poll(opts = {}) {
 function taskOptions() {
   return {
     provider: 'doubao-web',
-    asker: askForm.channel,
+    asker: 'vlm',
     inputDir: dirs.inputDir,
     outDir: dirs.outDir,
     promptDir: dirs.promptDir,
@@ -1963,8 +1963,8 @@ async function persistManualPrompt(text) {
 async function saveManualOnly() {
   if (!(await persistManualPrompt(manualText.value))) return;
   message.success(manualText.value.trim()
-    ? '已保存手填提示词：出图直接用它，不调 Codex'
-    : '已清除手填提示词：回到 Codex 反推');
+    ? '已保存手填提示词：出图直接用它，不调 VLM 反推'
+    : '已清除手填提示词：回到 VLM 反推');
   manualModalOpen.value = false;
 }
 
@@ -1980,7 +1980,7 @@ async function saveManualAndRun() {
 async function clearManual() {
   manualText.value = '';
   if (!(await persistManualPrompt(''))) return;
-  message.success('已清除手填提示词：回到 Codex 反推');
+  message.success('已清除手填提示词：回到 VLM 反推');
   manualModalOpen.value = false;
 }
 
@@ -2067,6 +2067,7 @@ onBeforeUnmount(() => {
   color: #475569;
 }
 .ask-chip.vlm { background: #eef2ff; color: #4f46e5; }
+.ask-chip.warn { background: #fff7ed; color: #d97706; }
 .toolbar-notice {
   margin-top: 8px;
   padding-top: 8px;

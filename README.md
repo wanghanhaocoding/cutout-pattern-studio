@@ -10,7 +10,7 @@
 
 ### 1. 批量抠图（`/pod/cutout`）
 - **本地拖图 / 订单拉图**：支持直接拖拽或多选本地图片上传到收件目录，也支持从淘金出海手动拉取指定状态的订单图片（按 SKC 自动去重；token 过期或遇 HTTP 401 时自动刷新页面续期）。
-- **双通道提示词反推**：支持 **本机 Codex CLI** 与 **外部 OpenAI 兼容 VLM API**（可配置 Base URL / Model / API Key / `reasoning_effort`，内置「测试连接」）。
+- **VLM 提示词反推**：基于任意 **OpenAI 兼容 VLM API** 看图写提示词（可配置 Base URL / Model / API Key / `reasoning_effort`，内置「测试连接」）。
 - **精细化逐张控制**：支持品类反推词库、单张手填提示词、额外角度参考图、逐张出图比例、工厂加宽 2cm（镜像 / 纯色）、补直角与产物质量自检。
 - **半自动可控执行**：关闭所有无人值守后台定时任务，完全由人工触发拉取与开始抠图；支持暂停 / 继续、单张重抠插队、全屏原图 vs 产物对比。
 - **一键联动场景换图**：抠好的成品支持在操作列一键「发去换图」，直接作为图案导入场景换图页。
@@ -22,7 +22,7 @@
 
 ### 3. 系统设置（`/settings`）
 - **浏览器与账号管理**：自动探测本机 Chrome / Chromium / Edge（也支持手动指定路径）；可视化增删豆包账号、查看各账号状态并单独打开登录窗口；可选开关「启用淘金出海订单拉取」（关闭后主界面自动隐藏订单拉取控件，纯本地用户零干扰）。
-- **提示词反推通道**：一键切换 `Codex CLI` / `外部 VLM API`，内置「测试连接」按钮。
+- **提示词反推（VLM API）**：配置任意 OpenAI 兼容视觉模型地址 / 模型名 / API Key / 推理强度，内置「测试连接」按钮。
 - **工作目录与并发**：可视化配置收件目录、产物目录、提示词留档目录与反推并发数。
 
 ---
@@ -46,7 +46,7 @@ npm run dev:all
 
 启动后访问 `http://localhost:5173`，首次使用 3 步上手：
 1. 进入顶栏 **「设置」** 页，确认浏览器已自动检测到（或手动填写 Chrome / Edge 路径），点击豆包账号旁的 **「打开登录」** 扫码登录；
-2. 若本机未装 Codex CLI，在「设置」页将反推通道切换为 **「外部 VLM API」**，填好 OpenAI 兼容地址/模型/Key 后点 **「测试连接」**；
+2. 在「设置」页填写 OpenAI 兼容视觉模型地址 / 模型名 / API Key（如 `gpt-4o`、`qwen-vl-max`），点 **「测试连接」** 确认畅通；
 3. 切回 **「批量抠图」**（拖入本地图片或拉取订单图）或 **「场景换图」** 即可开始使用。
 
 ### Windows 快捷启停
@@ -65,7 +65,6 @@ npm run dev:all
 | `CHROME_PATH` | 自定义 Chrome/Chromium/Edge 可执行文件路径 | 自动探测常见系统路径 |
 | `DOUBAO_PROFILE` / `DOUBAO_PROFILE_2` | 豆包窗口 1 / 2 独立用户目录 | `~/.temu-manager/userData/doubao(2)` |
 | `TAOJIN_PROFILE` | 淘金出海专用窗口用户目录 | `~/.temu-manager/userData/taojin` |
-| `CUTOUT_ASK_CHANNEL` | 反推通道：`codex` 或 `vlm` | `codex` |
 | `CUTOUT_ASK_BASE_URL` | 外部 VLM API 地址（OpenAI 兼容） | 空 |
 | `CUTOUT_ASK_MODEL` | 外部 VLM 模型名 | 空 |
 | `CUTOUT_ASK_API_KEY` | 外部 VLM API Key | 空 |
