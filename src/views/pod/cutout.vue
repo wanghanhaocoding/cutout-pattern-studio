@@ -17,8 +17,30 @@
           <a-tooltip :title="loginTooltip">
             <a-tag :color="loginColor" class="login-pill">{{ loginSummary }}</a-tag>
           </a-tooltip>
-          <a-button size="small" @click="openAllLogins" :loading="openingAllLogins">登录窗口</a-button>
-          <a-tooltip title="刷新豆包与淘金登录状态">
+          <a-dropdown :trigger="['click']">
+            <a-button size="small" :loading="openingAllLogins || doubaoLoading || taojinLoading">
+              登录窗口
+              <DownOutlined style="font-size: 10px" />
+            </a-button>
+            <template #overlay>
+              <a-menu>
+                <a-menu-item
+                  v-for="a in doubaoAccounts"
+                  :key="a.id"
+                  @click="openDoubaoAccount(a)"
+                >
+                  {{ a.label }}（{{ a.loggedIn ? '已登录' : (a.open ? '未登录' : '未打开') }}）
+                </a-menu-item>
+                <a-menu-item v-if="taojinEnabled" key="taojin" @click="openTaojin()">
+                  淘金出海（{{ taojin.loggedIn ? '已登录' : (taojin.open ? '未登录' : '未打开') }}）
+                </a-menu-item>
+                <a-menu-divider />
+                <a-menu-item key="all" @click="openAllLogins">打开全部已启用窗口</a-menu-item>
+                <a-menu-item key="manage" @click="goSettings">在「设置」页管理账号…</a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+          <a-tooltip title="刷新登录状态">
             <a-button size="small" type="text" :loading="doubaoLoading || taojinLoading" @click="refreshLoginStatus">
               <template #icon><ReloadOutlined /></template>
             </a-button>
@@ -32,7 +54,7 @@
             开始抠图<template v-if="counts.pending + counts.failed">（{{ counts.pending + counts.failed }}）</template>
           </a-button>
 
-          <a-space-compact size="small">
+          <a-space-compact v-if="taojinEnabled" size="small">
             <a-select v-model:value="pullStatus" size="small" style="width: 88px" :disabled="pulling" @change="onPullStatusChange">
               <a-select-option v-for="o in (pull.statusOptions || [{ value: 0, label: '待整理' }])" :key="o.value" :value="o.value">{{ o.label }}</a-select-option>
             </a-select>
@@ -68,10 +90,10 @@
             </template>
           </a-dropdown>
 
-          <a-tooltip :title="`点击配置目录、并发与反推通道（当前：${askForm.channel === 'vlm' ? '外部 VLM' : 'Codex'}）`">
-            <a-button size="small" @click="openSettings">
+          <a-tooltip :title="`前往「设置」页配置浏览器、账号、目录与反推通道（当前：${askForm.channel === 'vlm' ? '外部 VLM' : 'Codex'}）`">
+            <a-button size="small" @click="goSettings">
               <template #icon><SettingOutlined /></template>
-              配置
+              设置
               <span class="ask-chip" :class="{ vlm: askForm.channel === 'vlm' }">{{ askForm.channel === 'vlm' ? 'VLM' : 'Codex' }}</span>
             </a-button>
           </a-tooltip>
@@ -79,7 +101,7 @@
       </div>
 
       <!-- 实时拉取反馈（仅在拉取进行中或上次失败时显示 1 行，平时不占空间） -->
-      <div v-if="pulling || pull.lastError" class="toolbar-notice">
+      <div v-if="taojinEnabled && (pulling || pull.lastError)" class="toolbar-notice">
         <span v-if="pulling" class="notice-info">拉取中：{{ pull.progress || '正在拉取订单图…' }}</span>
         <span v-else-if="pull.lastError" class="fail">上次拉取失败：{{ pull.lastError }}</span>
       </div>
@@ -482,114 +504,6 @@
       </div>
     </a-modal>
 
-    <!-- 抠图配置：目录 + 反推并发数。服务端为准（data/cutout/settings.json），
-         改完对所有入口生效（列表/拉取/缩略图/加宽/自检/抠图任务）。 -->
-    <a-drawer v-model:open="settingsOpen" title="抠图配置" :width="520" placement="right">
-      <a-form layout="vertical" size="small">
-        <a-alert
-          type="info"
-          show-icon
-          style="margin-bottom: 12px"
-          message="改目录不会自动搬数据"
-          description="旧目录里已有的原件/产物/提示词不会自动移到新目录。换目录后旧文件仍在原处，需要的话自己把文件移过去。"
-        />
-        <a-form-item label="收件目录（待抠的原图放这里）">
-          <a-input v-model:value="settingsForm.inputDir" placeholder="data/cutout/in" />
-        </a-form-item>
-        <a-form-item label="产物目录（抠好的成品图）">
-          <a-input v-model:value="settingsForm.outDir" placeholder="data/cutout/out" />
-        </a-form-item>
-        <a-form-item label="提示词留档目录（每个商品一份）">
-          <a-input v-model:value="settingsForm.promptDir" placeholder="data/cutout/prompts" />
-        </a-form-item>
-        <a-form-item>
-          <template #label>
-            反推并发数
-            <span class="hint">（1~{{ settingsLimits.askConcurrencyMax }}，默认 {{ settingsDefaults.askConcurrency }}）</span>
-          </template>
-          <a-input-number
-            v-model:value="settingsForm.askConcurrency"
-            :min="settingsLimits.askConcurrencyMin"
-            :max="settingsLimits.askConcurrencyMax"
-            style="width: 140px"
-          />
-          <div class="hint" style="margin-top: 4px">
-            Codex 一次反推 40~90 秒，是整条链路最慢的一段。开并发后整批反推一次跑完，之后再一张张出图。
-            开太大可能加剧上游 503 或吃内存。
-          </div>
-        </a-form-item>
-        <a-form-item v-if="settingsMoved.length">
-          <a-alert
-            type="warning"
-            show-icon
-            :message="`已改变 ${settingsMoved.length} 个目录`"
-            :description="settingsMoved.map((m) => `${m.key}: ${m.from} → ${m.to}`).join('；')"
-          />
-        </a-form-item>
-
-        <a-divider style="margin: 12px 0">反推通道（看图写提示词）</a-divider>
-        <a-form-item label="反推通道">
-          <a-select
-            v-model:value="askForm.channel"
-            :options="askChannels.length ? askChannels : [
-              { value: 'codex', label: 'Codex CLI（本机订阅，默认）' },
-              { value: 'vlm', label: '外部 VLM API（OpenAI 兼容协议）' },
-            ]"
-          />
-        </a-form-item>
-        <template v-if="askForm.channel === 'vlm'">
-          <a-form-item label="外部 VLM API 地址" help="OpenAI 兼容协议：POST {地址}/chat/completions">
-            <a-input v-model:value="askForm.baseUrl" placeholder="例如 https://api.example.com/v1" />
-          </a-form-item>
-          <a-form-item label="反推模型">
-            <a-input v-model:value="askForm.model" placeholder="例如 gpt-4o / qwen-vl-max" />
-          </a-form-item>
-          <a-form-item label="反推 API Key">
-            <a-input-password
-              v-model:value="askApiKeyInput"
-              :placeholder="askForm.keyConfigured
-                ? `已配置（${askForm.keySource === 'env' ? '环境变量 CUTOUT_ASK_API_KEY' : 'data/ai-config.json'}），留空即不改动`
-                : '未配置：粘贴后点「保存」'"
-            />
-            <div class="hint" style="margin-top: 4px">
-              <a-tag :color="askForm.keyConfigured ? 'green' : 'default'">{{ askForm.keyConfigured ? '已配置' : '未配置' }}</a-tag>
-            </div>
-          </a-form-item>
-          <a-form-item label="推理强度" help="reasoning_effort：不支持该字段的模型通常会自动忽略">
-            <a-space>
-              <a-select
-                v-model:value="askForm.reasoningEffort"
-                :options="(askReasoningEfforts.length ? askReasoningEfforts : ['low', 'medium', 'high']).map((v) => ({ value: v, label: v }))"
-                style="width: 140px"
-              />
-              <a-button size="small" :loading="askTesting" @click="testAskVlm">测试连接</a-button>
-            </a-space>
-          </a-form-item>
-          <a-alert
-            v-if="askTestResult"
-            :type="askTestResult.ok ? 'success' : 'error'"
-            show-icon
-            :message="askTestResult.message"
-            style="margin-bottom: 8px"
-          />
-          <a-alert
-            v-if="askForm.missing?.length"
-            type="warning"
-            show-icon
-            :message="`外部 VLM 配置未完整，当前缺：${askForm.missing.join(' / ')}`"
-            style="margin-bottom: 8px"
-          />
-        </template>
-      </a-form>
-      <template #footer>
-        <a-space>
-          <a-button @click="settingsOpen = false">取消</a-button>
-          <a-button @click="resetSettingsForm">恢复默认</a-button>
-          <a-button type="primary" :loading="settingsSaving" @click="saveSettings">保存</a-button>
-        </a-space>
-      </template>
-    </a-drawer>
-
     <!-- 原图 vs 产物 对比：并排放大两张，用同一高度对齐（各自 object-fit: contain）。
          为什么不做「滑块叠图」对比：原图是场景实拍、产物是校正后的满版平面图，
          两者构图与尺度本来就不对齐，叠在一起只会互相干扰，看不出谁对谁错。
@@ -721,7 +635,7 @@ import {
   fetchCutoutState, fetchCutoutThumb, fetchCutoutSource, startTask, fetchDoubaoStatus, fetchDoubaoAccounts, openDoubaoWindow,
   runCutoutPull, saveCutoutPullSettings, openTaojinLogin, fetchCutoutPullStatus,
   removeCutoutItem, openCutoutFolder, fetchCutoutCategories, saveCutoutCategories, saveCutoutRatio, saveCutoutBleed, saveCutoutBleedMode,
-  fetchCutoutSettings, saveCutoutSettings, fetchCutoutAskConfig, saveCutoutAskConfig, testCutoutAskConfig,
+  fetchCutoutAskConfig, fetchRuntimeSettings,
   uploadCutoutInput, sendCutoutToSwap,
   saveCutoutCategory, uploadCutoutRef, removeCutoutRef, fetchCutoutRef,
   saveCutoutManualPrompt,
@@ -936,39 +850,19 @@ const items = ref([]);
 /** 表格多选：只存 name（row-key），批量删除靠它 */
 const selectedNames = ref([]);
 /** 表格当前页码：原图缩略只预拉当前页，靠 @change 回填 */
-/** 抠图配置抽屉：表单缓存 + 服务端下发的默认值与上下限 */
-const settingsOpen = ref(false);
-const settingsSaving = ref(false);
-const settingsForm = reactive({ inputDir: '', outDir: '', promptDir: '', askConcurrency: 8 });
-const settingsDefaults = reactive({ inputDir: '', outDir: '', promptDir: '', askConcurrency: 8 });
-const settingsLimits = reactive({ askConcurrencyMin: 1, askConcurrencyMax: 32 });
-const settingsMoved = ref([]);
-const askForm = reactive({
-  channel: 'codex', baseUrl: '', model: '', reasoningEffort: 'medium', keyConfigured: false, keySource: null, missing: [],
-});
-const askApiKeyInput = ref('');
-const askChannels = ref([]);
-const askReasoningEfforts = ref([]);
-const askTesting = ref(false);
-const askTestResult = ref(null);
+const askForm = reactive({ channel: 'codex' });
 const askChannelLabel = computed(() => (askForm.channel === 'vlm' ? '外部 VLM 反推' : 'Codex 反推'));
+const taojinEnabled = ref(true);
 
-async function testAskVlm() {
-  askTesting.value = true;
-  askTestResult.value = null;
+function goSettings() {
+  router.push('/settings');
+}
+
+async function loadRuntimeConfig() {
   try {
-    const r = await testCutoutAskConfig({
-      baseUrl: askForm.baseUrl,
-      model: askForm.model,
-      reasoningEffort: askForm.reasoningEffort,
-      ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
-    });
-    askTestResult.value = { ok: true, message: `连接成功（${r.model} · ${r.ms}ms · 回复：${r.reply}）` };
-  } catch (e) {
-    askTestResult.value = { ok: false, message: String(e?.message ?? e) };
-  } finally {
-    askTesting.value = false;
-  }
+    const r = await fetchRuntimeSettings();
+    taojinEnabled.value = r?.runtime?.taojinEnabled !== false;
+  } catch { /* 默认保留 */ }
 }
 
 const localFileInput = ref(null);
@@ -1042,96 +936,8 @@ async function sendToSwap(record) {
 async function loadAskConfig() {
   try {
     const r = await fetchCutoutAskConfig();
-    Object.assign(askForm, {
-      channel: r?.channel ?? 'codex',
-      baseUrl: r?.baseUrl ?? '',
-      model: r?.model ?? '',
-      reasoningEffort: r?.reasoningEffort ?? 'medium',
-      keyConfigured: !!r?.keyConfigured,
-      keySource: r?.keySource ?? null,
-      missing: r?.missing ?? [],
-    });
-    askChannels.value = r?.channels ?? [];
-    askReasoningEfforts.value = r?.reasoningEfforts ?? [];
+    askForm.channel = r?.channel ?? 'codex';
   } catch { /* 读不到配置不阻断页面 */ }
-}
-
-function fillSettingsForm(s) {
-  settingsForm.inputDir = s?.inputDir ?? '';
-  settingsForm.outDir = s?.outDir ?? '';
-  settingsForm.promptDir = s?.promptDir ?? '';
-  settingsForm.askConcurrency = s?.askConcurrency ?? settingsDefaults.askConcurrency;
-}
-
-/** 打开抽屉：现拉一次配置（不依赖轮询留下的旧值），保证看到的就是服务端当前生效值 */
-async function openSettings() {
-  settingsOpen.value = true;
-  settingsMoved.value = [];
-  askApiKeyInput.value = '';
-  askTestResult.value = null;
-  try {
-    const [r] = await Promise.all([fetchCutoutSettings(), loadAskConfig()]);
-    Object.assign(settingsDefaults, r.defaults ?? {});
-    Object.assign(settingsLimits, r.limits ?? {});
-    fillSettingsForm(r.settings ?? dirs);
-  } catch (e) {
-    message.error('读取配置失败：' + (e?.message ?? e));
-    fillSettingsForm(dirs);   // 拉不到就用页面上现有的值，至少能编辑
-  }
-}
-
-function resetSettingsForm() {
-  fillSettingsForm(settingsDefaults);
-  settingsMoved.value = [];
-}
-
-/** 保存配置：目录/并发 + 反推通道与外部 VLM 配置 */
-async function saveSettings() {
-  settingsSaving.value = true;
-  try {
-    const [r, askRes] = await Promise.all([
-      saveCutoutSettings({
-        inputDir: settingsForm.inputDir,
-        outDir: settingsForm.outDir,
-        promptDir: settingsForm.promptDir,
-        askConcurrency: settingsForm.askConcurrency,
-      }),
-      saveCutoutAskConfig({
-        channel: askForm.channel,
-        baseUrl: askForm.baseUrl,
-        model: askForm.model,
-        reasoningEffort: askForm.reasoningEffort,
-        ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
-      }),
-    ]);
-    const s = r.settings ?? {};
-    fillSettingsForm(s);
-    Object.assign(dirs, s);          // 顶部展示立即跟着变
-    Object.assign(askForm, {
-      channel: askRes?.channel ?? askForm.channel,
-      baseUrl: askRes?.baseUrl ?? askForm.baseUrl,
-      model: askRes?.model ?? askForm.model,
-      reasoningEffort: askRes?.reasoningEffort ?? askForm.reasoningEffort,
-      keyConfigured: !!askRes?.keyConfigured,
-      keySource: askRes?.keySource ?? null,
-      missing: askRes?.missing ?? [],
-    });
-    askApiKeyInput.value = '';
-    settingsMoved.value = r.moved ?? [];
-    if (settingsMoved.value.length) {
-      message.warning(`已保存，但 ${settingsMoved.value.length} 个目录变了 —— 旧目录里的文件不会自动搬`);
-    } else if (askForm.channel === 'vlm' && askForm.missing?.length) {
-      message.warning(`已保存，但外部 VLM 仍缺：${askForm.missing.join(' / ')}`);
-    } else {
-      message.success('配置已保存');
-      settingsOpen.value = false;
-    }
-    await poll({ silent: true });   // 列表按新目录重扫
-  } catch (e) {
-    message.error('保存失败：' + (e?.message ?? e));
-  } finally {
-    settingsSaving.value = false;
-  }
 }
 
 const page = ref(1);
@@ -1177,7 +983,7 @@ const hasWork = computed(() => counts.pending > 0 || counts.failed > 0);
 
 const loginItems = computed(() => [
   ...doubaoAccounts.value.map((a) => ({ id: a.id, label: a.label, loggedIn: !!a.loggedIn, open: !!a.open })),
-  { id: 'taojin', label: '淘金出海', loggedIn: !!taojin.loggedIn, open: !!taojin.open },
+  ...(taojinEnabled.value ? [{ id: 'taojin', label: '淘金出海', loggedIn: !!taojin.loggedIn, open: !!taojin.open }] : []),
 ]);
 const loginSummary = computed(() => {
   const total = loginItems.value.length;
@@ -1988,7 +1794,7 @@ async function openTaojin({ silent = false } = {}) {
 }
 
 async function refreshLoginStatus() {
-  await Promise.all([loadDoubaoStatus(), loadPullStatus()]);
+  await Promise.all([loadDoubaoStatus(), ...(taojinEnabled.value ? [loadPullStatus()] : [])]);
 }
 
 async function openAllLogins() {
@@ -2003,10 +1809,12 @@ async function openAllLogins() {
       if (await openDoubaoAccount(a, { silent: true })) ok += 1;
       else failed += 1;
     }
-    if (await openTaojin({ silent: true })) ok += 1;
-    else failed += 1;
+    if (taojinEnabled.value) {
+      if (await openTaojin({ silent: true })) ok += 1;
+      else failed += 1;
+    }
     await refreshLoginStatus();
-    if (!failed) message.success('已打开全部登录窗口');
+    if (!failed) message.success('已打开全部已启用登录窗口');
     else message.warning(`已打开 ${ok} 个，${failed} 个失败`);
   } catch (e) {
     message.error('打开登录窗口失败：' + e.message);
@@ -2178,7 +1986,8 @@ async function clearManual() {
 
 onMounted(async () => {
   window.addEventListener('paste', onWindowPaste);
-  await Promise.all([loadDoubaoStatus(), loadPullStatus(), loadCategories(), loadAskConfig()]);
+  await loadRuntimeConfig();
+  await Promise.all([loadDoubaoStatus(), ...(taojinEnabled.value ? [loadPullStatus()] : []), loadCategories(), loadAskConfig()]);
   await poll();
 });
 

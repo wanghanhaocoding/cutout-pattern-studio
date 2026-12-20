@@ -41,7 +41,9 @@ import {
 } from './pattern-swap.mjs';
 import { arkKeyStatus, saveArkKey, DEFAULT_MODEL, SIZES } from './pod-image/config.mjs';
 import { ratioOf, readImageInfo as readCutoutImageInfo } from './pod-image/imageinfo.mjs';
-import { DEFAULT_DOUBAO_RATIO as CUTOUT_DEFAULT_RATIO, doubaoStatus, openChat as openDoubaoChat, listDoubaoAccounts } from './doubao-web.mjs';
+import { DEFAULT_DOUBAO_RATIO as CUTOUT_DEFAULT_RATIO, doubaoStatus, openChat as openDoubaoChat, listDoubaoAccounts, saveDoubaoAccounts } from './doubao-web.mjs';
+import { loadRuntimeSettings, saveRuntimeSettings, resolveChromePath, resolveTaojinRuntime } from './runtime-settings.mjs';
+import { findChromeExecutable } from './browser-instance.mjs';
 
 const log = installLogger({ name: 'app' });
 const httpLog = createLogger('http');
@@ -684,6 +686,47 @@ const routes = {
   async 'POST /api/cutout/ask-config/test'(url, params, body = {}) {
     try {
       return await testCutoutAskVlm(body);
+    } catch (e) {
+      throw new ApiError(400, String(e?.message ?? e));
+    }
+  },
+  async 'GET /api/settings/runtime'() {
+    const runtime = loadRuntimeSettings();
+    const effectiveChrome = resolveChromePath();
+    const detectedChrome = findChromeExecutable();
+    const taojin = resolveTaojinRuntime();
+    return {
+      runtime,
+      effectiveChrome,
+      detectedChrome,
+      chromeExists: !!effectiveChrome && fs.existsSync(effectiveChrome),
+      taojin: { defaultProfile: taojin.defaultProfile, defaultPort: taojin.defaultPort, profile: taojin.profile, port: taojin.port },
+      doubaoAccounts: listDoubaoAccounts(),
+    };
+  },
+  async 'POST /api/settings/runtime'(url, params, body = {}) {
+    try {
+      const runtime = saveRuntimeSettings({
+        chromePath: body?.chromePath,
+        taojinEnabled: body?.taojinEnabled,
+        taojinProfile: body?.taojinProfile,
+        taojinPort: body?.taojinPort,
+      });
+      const doubaoAccounts = Array.isArray(body?.doubaoAccounts)
+        ? saveDoubaoAccounts(body.doubaoAccounts)
+        : listDoubaoAccounts();
+      const effectiveChrome = resolveChromePath();
+      const detectedChrome = findChromeExecutable();
+      const taojin = resolveTaojinRuntime();
+      return {
+        ok: true,
+        runtime,
+        effectiveChrome,
+        detectedChrome,
+        chromeExists: !!effectiveChrome && fs.existsSync(effectiveChrome),
+        taojin: { defaultProfile: taojin.defaultProfile, defaultPort: taojin.defaultPort, profile: taojin.profile, port: taojin.port },
+        doubaoAccounts,
+      };
     } catch (e) {
       throw new ApiError(400, String(e?.message ?? e));
     }

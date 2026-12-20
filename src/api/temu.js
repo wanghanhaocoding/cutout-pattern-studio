@@ -66,6 +66,14 @@ export function testCutoutAskConfig(body = {}) {
   return http.post('/api/cutout/ask-config/test', body, { timeout: 30000 });
 }
 
+export function fetchRuntimeSettings() {
+  return http.get('/api/settings/runtime');
+}
+
+export function saveRuntimeSettings(body) {
+  return http.post('/api/settings/runtime', body);
+}
+
 export function uploadCutoutInput(file) {
   return http.post('/api/cutout/upload', file, {
     params: { name: file.name },

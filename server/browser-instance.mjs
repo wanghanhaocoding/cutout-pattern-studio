@@ -157,7 +157,7 @@ export function profileHolderPids(profileDir) {
   try {
     const out = execFileSync('powershell', [
       '-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\'"'
+      'Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\' OR Name=\'msedge.exe\'"'
       + ' | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }',
     ], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 });
 

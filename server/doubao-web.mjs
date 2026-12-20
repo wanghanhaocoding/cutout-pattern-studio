@@ -20,9 +20,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { profileHolderPids, findChromeExecutable, defaultProfileDir } from './browser-instance.mjs';
-
-const CHROME = findChromeExecutable();
+import { profileHolderPids, defaultProfileDir } from './browser-instance.mjs';
+import { resolveChromePath } from './runtime-settings.mjs';
 
 /* ── 账号（多窗口）────────────────────────────────────────────────────
  *
@@ -106,6 +105,42 @@ export function listDoubaoAccounts() {
 
 /** 测试/配置热更用：清缓存下次重读文件 */
 export function resetDoubaoAccounts() { accountsCache = null; }
+
+/**
+ * 保存豆包账号列表到 data/cutout/doubao-accounts.json 并刷新内存缓存。
+ * 至少保留 1 个账号；自动归一化 id/label/profile/port 并做端口去重。
+ */
+export function saveDoubaoAccounts(list) {
+  if (!Array.isArray(list) || !list.length) {
+    throw new Error('至少需要保留 1 个豆包账号');
+  }
+  const seenIds = new Set();
+  const seenPorts = new Set();
+  const normalized = list.slice(0, 8).map((raw, i) => {
+    const o = raw && typeof raw === 'object' ? raw : {};
+    let id = String(o.id ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '') || `acc${i + 1}`;
+    while (seenIds.has(id)) id = `${id}_${i + 1}`;
+    seenIds.add(id);
+
+    const label = String(o.label ?? '').trim() || `豆包账号 ${i + 1}`;
+    const fallbackProfile = i === 0 ? defaultProfileDir('doubao') : defaultProfileDir(`doubao${i + 1}`);
+    const profile = String(o.profile ?? '').trim() || fallbackProfile;
+    let port = Number(o.port);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      port = i === 0 ? 9225 : (9226 + i);
+    }
+    while (seenPorts.has(port) || port === 9226) port += 1;
+    seenPorts.add(port);
+    return { id, label, profile, port };
+  });
+
+  fs.mkdirSync(path.dirname(ACCOUNTS_FILE), { recursive: true });
+  const tmp = `${ACCOUNTS_FILE}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(normalized, null, 2)}\n`);
+  fs.renameSync(tmp, ACCOUNTS_FILE);
+  resetDoubaoAccounts();
+  return listDoubaoAccounts();
+}
 
 /** 把 account（id 字符串 / 对象 / undefined）解析成账号定义。undefined → 第一个账号 */
 export function resolveDoubaoAccount(account) {
@@ -234,7 +269,8 @@ export async function ensureDoubaoBrowser(account) {
     if (profileHolderPids(a.profile).length) return 'reused';
     throw new Error(`豆包端口 ${a.port} 已被其它浏览器实例占用，但目标 profile 未运行（${a.profile}）；拒绝复用。请关闭占用该端口的窗口，或为豆包账号配置独立端口。`);
   }
-  if (!fs.existsSync(CHROME)) throw new Error(`找不到 Chromium：${CHROME}`);
+  const chromeExe = resolveChromePath();
+  if (!fs.existsSync(chromeExe)) throw new Error(`找不到 Chrome/Chromium/Edge：${chromeExe}（可在「设置」页指定浏览器路径）`);
   fs.mkdirSync(a.profile, { recursive: true });
 
   // 窗口**并排**摆放，不是错开叠放。
@@ -247,7 +283,7 @@ export async function ensureDoubaoBrowser(account) {
   const screenH = Number(process.env.DOUBAO_SCREEN_H) || 1080;
   // 初始位置先用配置/默认屏幕；openChat 连接后会按页面回报的真实屏幕尺寸再校正一次。
   const geometry = doubaoWindowGeometry(a, screenW, screenH);
-  spawn(CHROME, [
+  spawn(chromeExe, [
     `--user-data-dir=${a.profile}`,
     `--remote-debugging-port=${a.port}`,
     '--no-first-run',

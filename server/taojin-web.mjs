@@ -23,13 +23,16 @@
 
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
-import { findChromeExecutable, defaultProfileDir } from './browser-instance.mjs';
+import { defaultProfileDir } from './browser-instance.mjs';
+import { resolveChromePath, resolveTaojinRuntime } from './runtime-settings.mjs';
 
-const CHROME = findChromeExecutable();
-/** 独立 profile：不与豆包窗口共用 */
+/** 独立 profile：不与豆包窗口共用（向后兼容导出） */
 export const TAOJIN_PROFILE = process.env.TAOJIN_PROFILE ?? defaultProfileDir('taojin');
-/** 9224 = Temu，9225 = 豆包，这里用 9226 */
+/** 9225 = 豆包，这里默认用 9226（向后兼容导出） */
 export const TAOJIN_PORT = Number(process.env.TAOJIN_CDP_PORT ?? 9226);
+
+function currentTaojinPort() { return resolveTaojinRuntime().port; }
+function currentTaojinProfile() { return resolveTaojinRuntime().profile; }
 
 /** 订单工作台（就是使用者日常用的那一页，登录也在这里做） */
 export const TAOJIN_ORDER_URL = process.env.TAOJIN_URL
@@ -44,7 +47,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function cdpAlive() {
   try {
-    await fetch(`http://127.0.0.1:${TAOJIN_PORT}/json/version`, { signal: AbortSignal.timeout(1500) });
+    await fetch(`http://127.0.0.1:${currentTaojinPort()}/json/version`, { signal: AbortSignal.timeout(1500) });
     return true;
   } catch {
     return false;
@@ -54,12 +57,15 @@ export async function cdpAlive() {
 /** 起淘金出海专用 Chromium（已有实例则复用），直接开在订单页 */
 export async function ensureTaojinBrowser() {
   if (await cdpAlive()) return 'reused';
-  if (!fs.existsSync(CHROME)) throw new Error(`找不到 Chromium：${CHROME}`);
-  fs.mkdirSync(TAOJIN_PROFILE, { recursive: true });
+  const chromeExe = resolveChromePath();
+  if (!fs.existsSync(chromeExe)) throw new Error(`找不到 Chrome/Chromium/Edge：${chromeExe}（可在「设置」页指定浏览器路径）`);
+  const profileDir = currentTaojinProfile();
+  const port = currentTaojinPort();
+  fs.mkdirSync(profileDir, { recursive: true });
 
-  spawn(CHROME, [
-    `--user-data-dir=${TAOJIN_PROFILE}`,
-    `--remote-debugging-port=${TAOJIN_PORT}`,
+  spawn(chromeExe, [
+    `--user-data-dir=${profileDir}`,
+    `--remote-debugging-port=${port}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--window-size=1500,1000',
@@ -84,7 +90,7 @@ async function pickTarget() {
   // 所以：优先含 taojinchuhai 的页面；只有空白页时先等一会儿再退回空白页。
   let blank = null;
   for (let i = 0; i < 8; i++) {
-    const list = await (await fetch(`http://127.0.0.1:${TAOJIN_PORT}/json/list`)).json();
+    const list = await (await fetch(`http://127.0.0.1:${currentTaojinPort()}/json/list`)).json();
     const pages = list.filter((t) => t.type === 'page');
     const hit = pages.find((t) => String(t.url).includes('taojinchuhai'));
     if (hit) return hit;
@@ -129,9 +135,9 @@ export async function connect() {
 /** 关掉攒下来的空白标签（只关 about:blank） */
 export async function closeBlankTabs() {
   if (!(await cdpAlive())) return { closed: 0 };
-  const list = await (await fetch(`http://127.0.0.1:${TAOJIN_PORT}/json/list`)).json();
+  const list = await (await fetch(`http://127.0.0.1:${currentTaojinPort()}/json/list`)).json();
   const blanks = list.filter((t) => t.type === 'page' && t.url === 'about:blank');
-  for (const t of blanks) await fetch(`http://127.0.0.1:${TAOJIN_PORT}/json/close/${t.id}`);
+  for (const t of blanks) await fetch(`http://127.0.0.1:${currentTaojinPort()}/json/close/${t.id}`);
   return { closed: blanks.length };
 }
 
@@ -410,7 +416,7 @@ export async function callApi(path, body, { timeoutMs = 60000, method = 'POST' }
 /** 关掉窗口（浏览器级 Browser.close，不是杀进程） */
 export async function closeTaojinBrowser() {
   if (!(await cdpAlive())) return { closed: false, reason: '窗口本来就没开' };
-  const v = await (await fetch(`http://127.0.0.1:${TAOJIN_PORT}/json/version`)).json();
+  const v = await (await fetch(`http://127.0.0.1:${currentTaojinPort()}/json/version`)).json();
   const ws = new WebSocket(v.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   await new Promise((res) => {

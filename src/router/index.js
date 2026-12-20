@@ -26,6 +26,12 @@ const routes = [
     component: () => import('@/views/pod/pattern.vue'),
     meta: { title: '场景换图' },
   },
+  {
+    path: '/settings',
+    name: 'Settings',
+    component: () => import('@/views/settings/index.vue'),
+    meta: { title: '设置' },
+  },
   { path: '/:pathMatch(.*)*', redirect: '/pod/cutout' },
 ];
 

@@ -34,7 +34,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
-import { ScissorOutlined, SwapOutlined } from '@ant-design/icons-vue';
+import { ScissorOutlined, SwapOutlined, SettingOutlined } from '@ant-design/icons-vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -43,17 +43,21 @@ const activeKey = ref('cutout');
 const navItems = [
   { key: 'cutout', icon: ScissorOutlined, label: '批量抠图' },
   { key: 'pattern', icon: SwapOutlined, label: '场景换图' },
+  { key: 'settings', icon: SettingOutlined, label: '设置' },
 ];
 
 function onNavClick(key) {
   if (key === 'cutout') router.push('/pod/cutout');
   else if (key === 'pattern') router.push('/pod/pattern');
+  else if (key === 'settings') router.push('/settings');
 }
 
 watch(
   () => route.path,
   (p) => {
-    activeKey.value = p.startsWith('/pod/pattern') ? 'pattern' : 'cutout';
+    if (p.startsWith('/pod/pattern')) activeKey.value = 'pattern';
+    else if (p.startsWith('/settings')) activeKey.value = 'settings';
+    else activeKey.value = 'cutout';
   },
   { immediate: true },
 );
