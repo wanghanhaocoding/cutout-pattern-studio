@@ -472,6 +472,9 @@ async function onFetchAskModels() {
       ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
     });
     askModels.value = Array.isArray(r?.models) ? r.models : [];
+    if (r?.baseUrl && r.baseUrl !== askForm.baseUrl) {
+      askForm.baseUrl = r.baseUrl;
+    }
     message.success(`已获取 ${askModels.value.length} 个模型，点击输入框即可搜索选择`);
   } catch (e) {
     message.error(String(e?.message ?? e));

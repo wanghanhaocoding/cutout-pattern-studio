@@ -44,6 +44,25 @@ function effortOf(raw, fallback = DEFAULT_REASONING_EFFORT) {
 }
 
 /**
+ * 规范化 OpenAI 兼容的 Base URL：
+ *   1) 去掉末尾多余斜杠
+ *   2) 若用户粘贴了完整接口（.../chat/completions 或 .../models），自动剥掉后缀
+ *   3) 若只填了根域名（如 https://api.example.com，无路径），自动补全 /v1
+ */
+export function normalizeVlmBaseUrl(raw) {
+  let u = String(raw ?? '').trim().replace(/\/+$/, '');
+  if (!u) return '';
+  u = u.replace(/\/(?:chat\/completions|models)$/i, '');
+  try {
+    const parsed = new URL(u);
+    if (!parsed.pathname || parsed.pathname === '/') {
+      u = `${u}/v1`;
+    }
+  } catch { /* 非法 URL 留给后续 fetch 报错 */ }
+  return u;
+}
+
+/**
  * 解析「反推」整条配置：通道 + 外部 VLM 的地址 / Key / 模型 / 推理强度。
  * 任何异常都不抛——文件缺失/损坏一律回默认值，由 missing 列出还缺什么。
  */
@@ -55,7 +74,7 @@ export function resolveCutoutAskConfig() {
   const pick = (ek, fk) => envOf(ek) || fileOf(fk);
 
   const channel = DEFAULT_CUTOUT_ASK_CHANNEL;
-  const baseUrl = pick('CUTOUT_ASK_BASE_URL', 'cutoutAskBaseUrl').replace(/\/+$/, '');
+  const baseUrl = normalizeVlmBaseUrl(pick('CUTOUT_ASK_BASE_URL', 'cutoutAskBaseUrl'));
   const model = pick('CUTOUT_ASK_MODEL', 'cutoutAskModel');
   const apiKeyEnv = envOf('CUTOUT_ASK_API_KEY');
   const apiKeyFile = fileOf('cutoutAskApiKey');
@@ -102,7 +121,7 @@ export function saveCutoutAskConfig(patch = {}) {
 
   if (p.channel !== undefined) cfg.cutoutAskChannel = DEFAULT_CUTOUT_ASK_CHANNEL;
   if (p.baseUrl !== undefined) {
-    const v = String(p.baseUrl ?? '').trim();
+    const v = normalizeVlmBaseUrl(p.baseUrl);
     if (v) cfg.cutoutAskBaseUrl = v; else delete cfg.cutoutAskBaseUrl;
   }
   if (p.model !== undefined) {
@@ -239,7 +258,7 @@ export async function askVlm({
 export async function testCutoutAskVlm(override = {}) {
   const saved = resolveCutoutAskConfig();
   const o = override && typeof override === 'object' ? override : {};
-  const baseUrl = String(o.baseUrl !== undefined ? o.baseUrl : saved.baseUrl ?? '').trim().replace(/\/+$/, '');
+  const baseUrl = normalizeVlmBaseUrl(o.baseUrl !== undefined ? o.baseUrl : saved.baseUrl ?? '');
   const model = String(o.model !== undefined ? o.model : saved.model ?? '').trim();
   const apiKey = String(o.apiKey ?? '').trim() || saved.apiKey || '';
   const reasoningEffort = o.reasoningEffort !== undefined
@@ -299,7 +318,7 @@ export async function testCutoutAskVlm(override = {}) {
 export async function listCutoutAskModels(override = {}) {
   const saved = resolveCutoutAskConfig();
   const o = override && typeof override === 'object' ? override : {};
-  const baseUrl = String(o.baseUrl !== undefined ? o.baseUrl : saved.baseUrl ?? '').trim().replace(/\/+$/, '');
+  const baseUrl = normalizeVlmBaseUrl(o.baseUrl !== undefined ? o.baseUrl : saved.baseUrl ?? '');
   const apiKey = String(o.apiKey ?? '').trim() || saved.apiKey || '';
 
   const missing = [];
@@ -309,28 +328,47 @@ export async function listCutoutAskModels(override = {}) {
     throw new Error(`无法拉取模型（缺 ${missing.join(' / ')}）`);
   }
 
-  const endpoint = `${baseUrl}/models`;
-  let res;
+  const fetchModelsAt = async (base) => {
+    const endpoint = `${base}/models`;
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (e) {
+      throw new Error(`连接失败：${e.name === 'TimeoutError' ? '超时（15s）' : e.message}`);
+    }
+    const text = await res.text();
+    if (!res.ok) {
+      const why = text.replace(/\s+/g, ' ').slice(0, 220);
+      const err = new Error(`拉取模型失败（HTTP ${res.status}）：${why}`);
+      err.httpStatus = res.status;
+      throw err;
+    }
+    try {
+      return { json: JSON.parse(text), usedBase: base };
+    } catch {
+      const err = new Error(`返回的不是 JSON（检查地址末尾是否需要 /v1）：${text.replace(/\s+/g, ' ').slice(0, 140)}`);
+      err.notJson = true;
+      throw err;
+    }
+  };
+
+  let fetched;
   try {
-    res = await fetch(endpoint, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(15000),
-    });
+    fetched = await fetchModelsAt(baseUrl);
   } catch (e) {
-    throw new Error(`连接失败：${e.name === 'TimeoutError' ? '超时（15s）' : e.message}`);
+    // 若用户填了带自定义前缀但没带 /v1 的地址并命中网页 HTML/404，自动补 /v1 再试一次
+    if ((e.notJson || e.httpStatus === 404) && !/\/v1$/i.test(baseUrl)) {
+      fetched = await fetchModelsAt(`${baseUrl}/v1`);
+    } else {
+      throw e;
+    }
   }
-  const text = await res.text();
-  if (!res.ok) {
-    const why = text.replace(/\s+/g, ' ').slice(0, 220);
-    throw new Error(`拉取模型失败（HTTP ${res.status}）：${why}`);
-  }
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`返回的不是 JSON：${text.replace(/\s+/g, ' ').slice(0, 160)}`);
-  }
+
+  const { json, usedBase } = fetched;
   const rawList = Array.isArray(json?.data)
     ? json.data
     : (Array.isArray(json?.models) ? json.models : (Array.isArray(json) ? json : []));
@@ -342,5 +380,5 @@ export async function listCutoutAskModels(override = {}) {
   if (!models.length) {
     throw new Error('接口返回成功但模型列表为空，请手动输入模型名');
   }
-  return { ok: true, models };
+  return { ok: true, models, baseUrl: usedBase };
 }
