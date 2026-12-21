@@ -90,11 +90,11 @@
             </template>
           </a-dropdown>
 
-          <a-tooltip :title="askMissing.length ? `VLM 反推未配置完整（缺：${askMissing.join(' / ')}），点此前往「设置」页填写` : '前往「设置」页管理浏览器、账号、目录与 VLM 反推'">
+          <a-tooltip :title="askTooltip">
             <a-button size="small" @click="goSettings">
               <template #icon><SettingOutlined /></template>
               设置
-              <span class="ask-chip" :class="askMissing.length ? 'warn' : 'vlm'">{{ askMissing.length ? '待配VLM' : 'VLM' }}</span>
+              <span class="ask-chip" :class="askChipClass">{{ askChipText }}</span>
             </a-button>
           </a-tooltip>
         </div>
@@ -106,6 +106,26 @@
         <span v-else-if="pull.lastError" class="fail">上次拉取失败：{{ pull.lastError }}</span>
       </div>
     </a-card>
+
+    <!-- 首次使用一步引导：仅在探测完且豆包未登录时出现，登录后自动消失 -->
+    <a-alert
+      v-if="doubaoChecked && !doubao.loggedIn"
+      class="mb"
+      type="info"
+      show-icon
+    >
+      <template #message>
+        <div class="onboard-row">
+          <span>
+            <b>首次使用只需一步：</b>扫码登录豆包即可直接拖图抠图{{ askChannel === 'direct' ? '（当前为免配置直出模式，无需 API Key）' : '' }}
+          </span>
+          <a-space size="small">
+            <a-button size="small" type="primary" :loading="doubaoLoading" @click="openDoubao">打开豆包扫码登录</a-button>
+            <a-button size="small" @click="goSettings">高级设置</a-button>
+          </a-space>
+        </div>
+      </template>
+    </a-alert>
 
     <!-- 任务进度（有抠图任务在跑/刚跑完时显示） -->
     <!-- 豆包弹出验证码：需要人手动处理，单独用醒目的警告条，别淹没在小字步骤里 -->
@@ -850,9 +870,23 @@ const items = ref([]);
 /** 表格多选：只存 name（row-key），批量删除靠它 */
 const selectedNames = ref([]);
 /** 表格当前页码：原图缩略只预拉当前页，靠 @change 回填 */
+const askChannel = ref('direct');
 const askMissing = ref([]);
-const askChannelLabel = computed(() => 'VLM 反推');
-const taojinEnabled = ref(true);
+const askChannelLabel = computed(() => (askChannel.value === 'direct' ? '免配置直出' : 'VLM 反推'));
+const askChipText = computed(() => {
+  if (askChannel.value === 'direct') return '直出';
+  return askMissing.value.length ? '待配VLM' : 'VLM';
+});
+const askChipClass = computed(() => {
+  if (askChannel.value === 'direct') return 'direct';
+  return askMissing.value.length ? 'warn' : 'vlm';
+});
+const askTooltip = computed(() => {
+  if (askChannel.value === 'direct') return '当前为免配置直出模式（无需 API Key）；点此前往「设置」页可切换外部 VLM API 反推';
+  if (askMissing.value.length) return `VLM 反推未配置完整（缺：${askMissing.value.join(' / ')}），点此前往「设置」页填写或切回免配置直出`;
+  return '当前使用外部 VLM API 反推；点此前往「设置」页管理浏览器、账号与目录';
+});
+const taojinEnabled = ref(false);
 
 function goSettings() {
   router.push('/settings');
@@ -936,6 +970,7 @@ async function sendToSwap(record) {
 async function loadAskConfig() {
   try {
     const r = await fetchCutoutAskConfig();
+    askChannel.value = r?.channel === 'vlm' ? 'vlm' : 'direct';
     askMissing.value = Array.isArray(r?.missing) ? r.missing : [];
   } catch { /* 读不到配置不阻断页面 */ }
 }
@@ -953,6 +988,7 @@ const rowSelection = computed(() => ({
 }));
 const task = ref(null);
 const doubao = reactive({ open: false, loggedIn: false });
+const doubaoChecked = ref(false);
 /** 豆包多账号列表（每个账号自己的窗口/登录态）。doubao.loggedIn = 任一账号已登录，
  *  用来决定「能不能开始抠图」——当前任务都跑在第一个账号上。 */
 const doubaoAccounts = ref([]);
@@ -1488,7 +1524,7 @@ async function poll(opts = {}) {
 function taskOptions() {
   return {
     provider: 'doubao-web',
-    asker: 'vlm',
+    asker: askChannel.value,
     inputDir: dirs.inputDir,
     outDir: dirs.outDir,
     promptDir: dirs.promptDir,
@@ -1737,6 +1773,7 @@ async function loadDoubaoStatus() {
     message.error('读豆包状态失败：' + e.message);
   } finally {
     doubaoLoading.value = false;
+    doubaoChecked.value = true;
   }
 }
 
@@ -1760,6 +1797,7 @@ async function openDoubaoAccount(a, { silent = false } = {}) {
     return false;
   } finally {
     doubaoLoading.value = false;
+    doubaoChecked.value = true;
   }
 }
 async function openDoubao() {
@@ -2066,8 +2104,16 @@ onBeforeUnmount(() => {
   background: #f1f5f9;
   color: #475569;
 }
+.ask-chip.direct { background: #ecfdf5; color: #059669; }
 .ask-chip.vlm { background: #eef2ff; color: #4f46e5; }
 .ask-chip.warn { background: #fff7ed; color: #d97706; }
+.onboard-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
 .toolbar-notice {
   margin-top: 8px;
   padding-top: 8px;

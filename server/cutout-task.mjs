@@ -34,7 +34,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { registerTask } from './task-runner.mjs';
-import { askVlm, DEFAULT_CUTOUT_ASK_CHANNEL } from './cutout-ask-vlm.mjs';
+import { askVlm, resolveCutoutAskConfig } from './cutout-ask-vlm.mjs';
 import { categoryForImage, categoryAskSuffix, loadCategories } from './cutout-categories.mjs';
 import { refPaths } from './cutout-refs.mjs';
 import { auditOutput, recordAudit, parseRatio, RATIO_TOL } from './cutout-audit.mjs';
@@ -103,7 +103,24 @@ export const PROVIDERS = [
  * 不依赖本机 Codex 订阅（见 server/cutout-ask-vlm.mjs）。两条路同形状（返回 Promise<string>），
  * 由任务选项 `asker` 选择，调用点统一写成 `askers[cfg.asker](...)`。
  */
+/** 免配置直出模式用的内置通用抠图提示词（无需外部 VLM API Key，直接带参考图交给豆包） */
+export function buildDirectPrompt({ subject = '商品', category = null, imageCount = 1 } = {}) {
+  const name = String(category?.name ?? '').trim() || String(subject || '商品').trim() || '商品';
+  const multiRef = imageCount > 1
+    ? `请综合全部 ${imageCount} 张参考图（同一件${name}的不同角度/局部），互相补全被遮挡或透视变形的区域，`
+    : `请以我提供的参考图为唯一视觉参考，`;
+  const faceHint = /收纳/.test(name)
+    ? `只提取立体${name}正立面（朝前的一面）表面的完整印刷图案，完全忽略顶盖、左右侧面、转角透视、拉链、提手与黑色包边；`
+    : `只提取${name}表面完整的印刷图案，彻底去除背景、地面、家具、光影、阴影、褶皱、商品轮廓与非印花结构件；`;
+  return `生成图片：${multiRef}${faceHint}将斜拍或透视画面校正为正视、平整、可直接用于 POD 商品印刷的二维平面图稿。忠实还原原图的主题元素、构图排布、细节笔触、色彩层次与文字内容（不改字、不新增原图没有的物体/标志/水印），边缘干净清晰，图案从画布边缘到边缘全幅满版铺满、无空白外边距、无边框、四个角为清晰的90度直角。`;
+}
+
 export const askers = {
+  direct: async ({ category, subject, imagePaths }) => buildDirectPrompt({
+    subject,
+    category,
+    imageCount: Array.isArray(imagePaths) && imagePaths.length ? imagePaths.length : 1,
+  }),
   vlm: (args) => askVlm(args),
 };
 
@@ -216,10 +233,12 @@ export function composeCutoutAsk({ ask, subject = '商品', category } = {}) {
 export function resolveOptions(options = {}) {
   const o = options ?? {};
   const provider = o.provider === 'ark' ? 'ark' : 'doubao-web';
+  const cfgAskChannel = resolveCutoutAskConfig().channel;
+  const asker = (o.asker === 'direct' || o.asker === 'vlm') ? o.asker : cfgAskChannel;
   return {
     provider,
-    // 反推通道：统一走外部 VLM API（见 server/cutout-ask-vlm.mjs）
-    asker: DEFAULT_CUTOUT_ASK_CHANNEL,
+    // 反推通道：按设置页配置（direct = 免配置直出 | vlm = 外部 VLM API 看图反推）
+    asker,
     inputDir: o.inputDir || DEFAULT_IN_DIR,
     outDir: o.outDir || DEFAULT_OUT_DIR,
     promptDir: o.promptDir || DEFAULT_PROMPT_DIR,
@@ -327,16 +346,17 @@ function pickAccountByRoundRobin(available) {
  */
 function buildAskInput({ item, cfg }) {
   const src = item.payload?.path ?? path.join(path.resolve(cfg.inputDir), item.payload?.file ?? String(item.key));
+  const fileName = path.basename(src);
   const basename = path.basename(src, path.extname(src));
   // 品类专项要求：按订单规格认出品类别（收纳箱/地垫/毛巾…），把用户为这个类别单独写的
   // 反推要求拼进去。不同品类的描述重点完全不同，通用指令只能给个平均水准。
   // 识别不到（没配库/账本没这张图/规格没命中）→ null，行为与加这个功能之前一致。
   // 人工逐张覆盖优先（页面下拉选的）—— 自动识别认不出或认错时，人能直接指定。
-  const autoCat = categoryForImage(basename, path.resolve(cfg.inputDir));
-  // ⚠ 覆盖表的键是**完整文件名**（如 SKC99101221525.jpg），与 ratios.json 同口径；
+  // ⚠ index.json 账本与覆盖表的键都是**完整文件名**（如 19854825858.jpg），与 ratios.json 同口径；
   // 而 basename 是去掉扩展名的（prompt 留档命名用），src 是带目录的完整路径 ——
-  // 三者都不同。拿 src 或 basename 去查覆盖表会永远匹配不上（实测踩过：品类段拼不进去）。
-  const catName = categoryFor(path.basename(src), autoCat?.name ?? null);
+  // 必须统一用 fileName 查询，传 basename 会导致自动识别永远匹配不上而静默回退到通用模板。
+  const autoCat = categoryForImage(fileName, path.resolve(cfg.inputDir));
+  const catName = categoryFor(fileName, autoCat?.name ?? null);
   const cat = catName ? (autoCat?.name === catName ? autoCat : loadCategories().find((c) => c.name === catName) ?? null) : null;
   // 额外参考图：用户在页面上给这张首图补的其它角度/局部。反推与出图**用同一组**，
   // 否则「反推时看得全、出图时又只有一张」，被遮挡的部分依旧补不回来。
@@ -514,18 +534,29 @@ registerTask({
           if (i >= todo.length) return;
           if (engine?.isRunning?.() === false) return;   // 停止：剩下的交给 pool 收尾统一结算
           const { item, input } = todo[i];
+          const catTag = input.cat?.name
+            ? `${input.cat.name}(${input.catName === input.autoCat?.name ? '自动' : '覆盖'})`
+            : '通用模板';
+          console.info(`[cutout-ask] mode=${cfg.asker} ${path.basename(input.src)} 品类=${catTag} 指令=${input.ask.slice(0, 48).replace(/\s+/g, ' ')}…`);
           let prompt = null;
+          let askError = null;
           try {
             prompt = await askers[cfg.asker]({
               imagePath: input.src,
               imagePaths: input.imagePaths,
               ask: input.ask,
+              category: input.cat,
+              subject: cfg.subject,
               shouldAbort: () => engine?.isRunning?.() === false,
             });
-          } catch { prompt = null; }   // 单张失败不中止整批：结算 null，runItem 兜底重试
+          } catch (e) {
+            prompt = null;
+            askError = e?.message || String(e);
+            console.warn(`[cutout-ask] 预取失败（${path.basename(input.src)}）：${askError}`);
+          }   // 单张失败不中止整批，但保留错误供 runItem 直接展示（避免再重复 4 轮重试白等几分钟）
           if (prompt) recordTiming(input.basename, { promptAt: nowIso(), promptSource: cfg.asker }, { reset: true });
           if (!prompt) batch.failed++;
-          settle(item.key, prompt || null);
+          settle(item.key, prompt ? { prompt } : { prompt: null, error: askError });
           engine?.note?.(label());
         }
       };
@@ -579,9 +610,18 @@ registerTask({
     // 后面的继续在后台反推（见 beforeRun）。
     // 没命中（预取失败 / 演练 / 被跳过）就逐张反推兜底。
     const prefetch = preloaded?.prompts?.get(item.key) ?? null;
-    // 手填提示词优先级最高（这一行在页面上被改过）→ 直接用它出图，Codex 一次都不调。
+    // 手填提示词优先级最高（这一行在页面上被改过）→ 直接用它出图，一次反推都不调。
     const manualPrompt = getManualPrompt(path.basename(src));
-    let prompt = manualPrompt || (typeof prefetch === 'string' ? prefetch : (prefetch ? await prefetch : null));
+    let prompt = manualPrompt || null;
+    let prefetchError = null;
+    if (!prompt && prefetch) {
+      const settled = typeof prefetch === 'string' ? { prompt: prefetch } : await prefetch;
+      if (typeof settled === 'string') prompt = settled;
+      else if (settled && typeof settled === 'object') {
+        prompt = settled.prompt || null;
+        prefetchError = settled.error || null;
+      }
+    }
     if (manualPrompt) {
       engine?.note?.(`用手填提示词（跳过反推）：${item.label}`);
       recordTiming(basename, { promptAt: nowIso(), promptSource: 'manual' }, { reset: true });
@@ -589,13 +629,17 @@ registerTask({
       engine?.note?.(`用预取提示词（跳过重复反推）：${item.label}`);
     } else if (prefetch && preloaded?.aborted) {
       return { ok: false, message: '已停止：提示词反推被中止' };
+    } else if (prefetchError) {
+      return { ok: false, message: prefetchError };
     } else {
       if (extraRefs.length) engine?.note?.(`参考图 ${imagePaths.length} 张（首图 + 自定义 ${extraRefs.length}）`);
-      engine?.note?.(`VLM 正在看图反推：${item.label}`);
+      engine?.note?.(cfg.asker === 'direct' ? `免配置直出模式：${item.label}` : `VLM 正在看图反推：${item.label}`);
       prompt = await askers[cfg.asker]({
         imagePath: src,
         imagePaths,
         ask,
+        category: cat,
+        subject: cfg.subject,
         shouldAbort: () => engine?.isRunning?.() === false,
       });
       engine?.note?.(null);

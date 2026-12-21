@@ -19,11 +19,18 @@ import path from 'node:path';
 import { readConfigFile, AI_CONFIG_FILE, ensureAiConfigFile } from './pod-image/config.mjs';
 import { isUpstreamTransient, UPSTREAM_TRANSIENT } from './pod-image/prompt.mjs';
 
-/** 反推通道（仅保留外部 VLM API） */
+/** 反推通道：免配置直出（零 API Key 开箱即用）| 外部 VLM API（高精度可配置） */
 export const CUTOUT_ASK_CHANNELS = Object.freeze([
-  { value: 'vlm', label: '外部 VLM API（OpenAI 兼容协议）' },
+  { value: 'direct', label: '免配置直出（无需 API Key，由豆包直接看图抠图）' },
+  { value: 'vlm', label: '外部 VLM API 看图反推（高精度，可配置 OpenAI 兼容模型）' },
 ]);
-export const DEFAULT_CUTOUT_ASK_CHANNEL = 'vlm';
+export const DEFAULT_CUTOUT_ASK_CHANNEL = 'direct';
+
+function normalizeChannel(raw) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'direct' || v === 'vlm') return v;
+  return null;
+}
 
 /** 推理强度档位：覆盖主流 OpenAI 兼容协议取值（空串 = 不传该字段，跟随模型默认） */
 export const REASONING_EFFORTS = Object.freeze(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
@@ -71,24 +78,29 @@ export function resolveCutoutAskConfig() {
   const fileOf = (k) => String(cfg?.[k] ?? '').trim();
   const pick = (ek, fk) => envOf(ek) || fileOf(fk);
 
-  const channel = DEFAULT_CUTOUT_ASK_CHANNEL;
   const baseUrl = normalizeVlmBaseUrl(pick('CUTOUT_ASK_BASE_URL', 'cutoutAskBaseUrl'));
   const model = pick('CUTOUT_ASK_MODEL', 'cutoutAskModel');
   const apiKeyEnv = envOf('CUTOUT_ASK_API_KEY');
   const apiKeyFile = fileOf('cutoutAskApiKey');
   const apiKey = apiKeyEnv || apiKeyFile || null;
   const keySource = apiKeyEnv ? 'env' : (apiKeyFile ? 'file' : null);
+  // 通道优先级：显式配置（环境变量 / 文件） > 已有完整 VLM 凭据时自动沿用 vlm > 默认 direct（零配置可用）
+  const explicitChannel = normalizeChannel(envOf('CUTOUT_ASK_CHANNEL')) ?? normalizeChannel(fileOf('cutoutAskChannel'));
+  const vlmReady = !!(baseUrl && apiKey && model);
+  const channel = explicitChannel ?? (vlmReady ? 'vlm' : DEFAULT_CUTOUT_ASK_CHANNEL);
   const effortEnv = process.env.CUTOUT_ASK_REASONING_EFFORT;
   const effortFile = cfg?.cutoutAskReasoningEffort;
   const reasoningEffort = effortEnv !== undefined
     ? effortOf(effortEnv, DEFAULT_REASONING_EFFORT)
     : (effortFile !== undefined ? effortOf(effortFile, DEFAULT_REASONING_EFFORT) : DEFAULT_REASONING_EFFORT);
-  const timeoutMs = Number(pick('CUTOUT_ASK_TIMEOUT_MS', 'cutoutAskTimeoutMs')) || 120000;
+  const timeoutMs = Number(pick('CUTOUT_ASK_TIMEOUT_MS', 'cutoutAskTimeoutMs')) || 240000;
 
   const missing = [];
-  if (!baseUrl) missing.push('反推 API 地址');
-  if (!apiKey) missing.push('反推 API Key');
-  if (!model) missing.push('反推模型');
+  if (channel === 'vlm') {
+    if (!baseUrl) missing.push('反推 API 地址');
+    if (!apiKey) missing.push('反推 API Key');
+    if (!model) missing.push('反推模型');
+  }
   return {
     channel, baseUrl, model, apiKey, keySource, reasoningEffort, timeoutMs, missing, configured: missing.length === 0,
   };
@@ -121,7 +133,9 @@ export function saveCutoutAskConfig(patch = {}) {
   try { cfg = readConfigFile(); } catch { cfg = {}; }
   const p = patch && typeof patch === 'object' ? patch : {};
 
-  if (p.channel !== undefined) cfg.cutoutAskChannel = DEFAULT_CUTOUT_ASK_CHANNEL;
+  if (p.channel !== undefined) {
+    cfg.cutoutAskChannel = normalizeChannel(p.channel) ?? DEFAULT_CUTOUT_ASK_CHANNEL;
+  }
   if (p.baseUrl !== undefined) {
     const v = normalizeVlmBaseUrl(p.baseUrl);
     if (v) cfg.cutoutAskBaseUrl = v; else delete cfg.cutoutAskBaseUrl;
@@ -162,14 +176,98 @@ async function waitOrAbort(ms, shouldAbort) {
   return !shouldAbort?.();
 }
 
-/** 单次调用（不含重试）。OpenAI 兼容：POST {baseUrl}/chat/completions */
-async function callOnce({ cfg, imgs, askText, timeoutMs }) {
+/** 从错误响应体里提炼简短可读原因（Cloudflare/Nginx HTML 错误页直接抽 <title>，避免打印满屏 HTML 注释） */
+function summarizeErrorBody(text, maxLen = 300) {
+  const raw = String(text ?? '').trim();
+  if (/^\s*(?:<!doctype\s+html|<html|<!--)/i.test(raw)) {
+    const title = raw.match(/<title[^>]*>([^<]{1,160})<\/title>/i)?.[1]?.replace(/\s+/g, ' ').trim();
+    if (title) return `网关返回 HTML 错误页：${title}`;
+    return '网关返回 HTML 错误页（通常是上游处理超 60s 被 Cloudflare/代理切断）';
+  }
+  return raw.replace(/\s+/g, ' ').slice(0, maxLen);
+}
+
+/** 提取单条 OpenAI message/delta.content 里的纯文本（兼容字符串与多模态数组） */
+function extractTextContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((p) => (typeof p === 'string' ? p : (p?.type === 'text' ? String(p?.text ?? '') : '')))
+      .join('');
+  }
+  return '';
+}
+
+/** 读取 SSE 流并拼接 choices[0].delta.content；兼容不认 stream:true 直接回 JSON 的网关 */
+async function readChatCompletionResponse(res) {
+  const ct = String(res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('text/event-stream') || !res.body) {
+    const text = await res.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(`反推 API 返回的不是 JSON：${summarizeErrorBody(text, 200)}`);
+    }
+    return extractTextContent(json?.choices?.[0]?.message?.content ?? '');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buf = '';
+  let out = '';
+  let streamErr = null;
+
+  const handleLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(':')) return;
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    try {
+      const chunk = JSON.parse(payload);
+      if (chunk?.error) {
+        streamErr = chunk.error?.message || JSON.stringify(chunk.error);
+        return;
+      }
+      const delta = chunk?.choices?.[0]?.delta;
+      if (delta?.content !== undefined) {
+        out += extractTextContent(delta.content);
+      } else if (chunk?.choices?.[0]?.message?.content !== undefined) {
+        out += extractTextContent(chunk.choices[0].message.content);
+      }
+    } catch { /* 忽略非 JSON 心跳行 */ }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      handleLine(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+    }
+  }
+  buf += decoder.decode();
+  if (buf.trim()) handleLine(buf);
+
+  if (streamErr && !out.trim()) {
+    const err = new Error(`反推 API 流式返回错误：${String(streamErr).slice(0, 300)}`);
+    if (isUpstreamTransient(streamErr)) err.code = UPSTREAM_TRANSIENT;
+    throw err;
+  }
+  return out;
+}
+
+/** 单次调用（不含重试）。OpenAI 兼容：POST {baseUrl}/chat/completions（默认 stream:true 防止长推理被 Cloudflare 60s 静默断连） */
+async function callOnce({ cfg, imgs, askText, timeoutMs, stream = true }) {
   const endpoint = `${cfg.baseUrl}/chat/completions`;
   const content = [
     { type: 'text', text: askText },
     ...imgs.map((p) => ({ type: 'image_url', image_url: { url: toDataUri(p) } })),
   ];
-  const body = { model: cfg.model, temperature: 0.3, messages: [{ role: 'user', content }] };
+  const body = { model: cfg.model, temperature: 0.3, stream, messages: [{ role: 'user', content }] };
   // 推理强度：主流 OpenAI 兼容协议认 reasoning_effort；模型不认这个字段的网关通常直接忽略，
   // 不会报错——所以统一带上，不按模型名做白名单（白名单会漏新模型）。
   if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
@@ -188,21 +286,19 @@ async function callOnce({ cfg, imgs, askText, timeoutMs }) {
     throw err;
   }
 
-  const text = await res.text();
   if (!res.ok) {
-    const why = text.replace(/\s+/g, ' ').slice(0, 300);
+    const text = await res.text();
+    const why = summarizeErrorBody(text, 300);
+    // 极少数网关不支持 stream:true 时回 400，自动退回非流式试一次
+    if (stream && res.status === 400 && /stream/i.test(text)) {
+      return callOnce({ cfg, imgs, askText, timeoutMs, stream: false });
+    }
     const err = new Error(`反推 API 返回 HTTP ${res.status}：${why}`);
     if (res.status === 429 || res.status >= 500 || isUpstreamTransient(why)) err.code = UPSTREAM_TRANSIENT;
     throw err;
   }
 
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`反推 API 返回的不是 JSON：${text.replace(/\s+/g, ' ').slice(0, 200)}`);
-  }
-  const out = json.choices?.[0]?.message?.content ?? '';
+  const out = await readChatCompletionResponse(res);
   const clean = String(out).replace(/\s+/g, ' ').trim();
   if (!clean) throw new Error('反推 API 返回空描述');
   return clean;

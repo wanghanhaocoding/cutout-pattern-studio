@@ -31,24 +31,17 @@ import { resolveChromePath } from './runtime-settings.mjs';
  * ⚠ 兼容约定：所有对外函数不传 account 时一律用**第一个账号**，
  * 所以 cutout-task / pattern-swap / api-server 那些旧调用零改动。
  *
- * 默认两个账号；要用更多或改路径 → 写 data/cutout/doubao-accounts.json：
+ * 默认 1 个账号（新手扫码一次即可开用）；想双开/多开加速可在「设置」页点「添加豆包账号」，
+ * 或写 data/cutout/doubao-accounts.json：
  *   [{ "id": "acc1", "label": "...", "profile": "...", "port": 9225 }, ...]
  */
 const DEFAULT_ACCOUNTS = Object.freeze([
   {
     id: 'acc1',
     label: '豆包账号 1',
-    // 独立 profile：绝不与 Temu 共用（9224 那套在 userData/7009）
+    // 独立 profile：绝不与日常浏览器或其它平台共用
     profile: process.env.DOUBAO_PROFILE ?? defaultProfileDir('doubao'),
     port: Number(process.env.DOUBAO_CDP_PORT ?? 9225),
-  },
-  {
-    id: 'acc2',
-    label: '豆包账号 2',
-    // 第二个账号必须用**另一个 profile 目录**：共用 profile 会让第二个 Chromium 实例
-    // 复用第一个的进程（同一 user-data-dir 只能一个实例），看似开了两个窗口实际是一个。
-    profile: process.env.DOUBAO_PROFILE_2 ?? defaultProfileDir('doubao2'),
-    port: Number(process.env.DOUBAO_CDP_PORT_2 ?? 9227),
   },
 ]);
 
@@ -90,7 +83,12 @@ export function listDoubaoAccounts() {
     accountsCache = DEFAULT_ACCOUNTS.map((a) => ({ ...a }));
   } else {
     // 至少保留一个；每条都过一遍归一化，避免一个坏条目把整体拖垮
-    accountsCache = arr.map((a, i) => normalizeAccount(a, DEFAULT_ACCOUNTS[i] ?? DEFAULT_ACCOUNTS[0], i));
+    accountsCache = arr.map((a, i) => normalizeAccount(a, DEFAULT_ACCOUNTS[i] ?? {
+      id: `acc${i + 1}`,
+      label: `豆包账号 ${i + 1}`,
+      profile: i === 0 ? DEFAULT_ACCOUNTS[0].profile : defaultProfileDir(`doubao${i + 1}`),
+      port: i === 0 ? 9225 : (9226 + i),
+    }, i));
   }
   // 端口去重：两个账号抢同一端口时第二个会连到同一个窗口，「看起来有两个其实是其一」
   const seen = new Set();
@@ -868,8 +866,8 @@ async function selectRatio(send, evaluate, target) {
 /** 「只回文字」的宽限：豆包常见是文字先到、图随后同一条消息里补上 */
 const TEXT_ONLY_GRACE_MS = 25000;
 
-/** 单张出图的等待上限（不含人工验证码时间）。实测单张约 37s，300s 太长：卡住一张会把同账号后面的全部堵住。可用环境变量调大 */
-const DEFAULT_GEN_TIMEOUT_MS = Number(process.env.DOUBAO_GEN_TIMEOUT_MS) || 90000;
+/** 单张出图的等待上限（不含人工验证码时间）。豆包新版技能模式偶尔会自检重画一轮（60~140s），默认放宽到 180s；可用环境变量覆盖 */
+const DEFAULT_GEN_TIMEOUT_MS = Number(process.env.DOUBAO_GEN_TIMEOUT_MS) || 180000;
 /** 人工处理图片验证码的最长等待；超过就放弃这一张，别无限占着账号锁 */
 const CAPTCHA_MAX_WAIT_MS = Number(process.env.DOUBAO_CAPTCHA_MAX_WAIT_MS) || 10 * 60 * 1000;
 /** 验证码通过后，若还没有任何出图进展的最长等待（超过就判卡住并快速失败） */
@@ -909,11 +907,18 @@ const RESULT_PATH = '/rc_gen_image/';
 
 /**
  * 页面上已经渲染出来的生成结果图 URL。DOM 是唯一真相：结果图的 src 就是那份签名 CDN 直链。
+ * 优先取回复气泡（[data-testid=receive_message]）里的图，避免右侧画布/历史面板里的 cthumb 缩略图干扰。
  * 靠 DOM 而不是 Network 域，是因为开了 Network 域会被它的 CDP 事件洪流挤爆连接（见 fetchResultBytes）。
  */
-const RESULT_IMGS_EXPR = `(() => [...document.querySelectorAll('img')]
-  .map((i) => i.currentSrc || i.src || '')
-  .filter((u) => u.indexOf('${RESULT_PATH}') >= 0))()`;
+const RESULT_IMGS_EXPR = `(() => {
+  const fromReceive = [...document.querySelectorAll('[data-testid=receive_message] img')]
+    .map((i) => i.currentSrc || i.src || '')
+    .filter((u) => u.indexOf('${RESULT_PATH}') >= 0 && u.indexOf('cthumb') < 0);
+  if (fromReceive.length) return fromReceive;
+  return [...document.querySelectorAll('img')]
+    .map((i) => i.currentSrc || i.src || '')
+    .filter((u) => u.indexOf('${RESULT_PATH}') >= 0 && u.indexOf('cthumb') < 0);
+})()`;
 
 /**
  * 等一个条件成立。
@@ -945,7 +950,17 @@ const TEXT_ONLY_REPLY_EXPR = `(() => {
   if (!last) return null;
   const done = !!last.querySelector('[data-testid=message_action_bar]');
   const hasImg = !!last.querySelector('[data-testid=message_image_content] img, img[src*="${RESULT_PATH}"]');
-  return done && !hasImg ? (last.innerText || '').trim().slice(-300) : null;
+  if (!done || hasImg) return null;
+  const text = (last.innerText || '').trim();
+  // 豆包新版技能模式会先回一段说明 +「正在生成图片」，同时挂出操作栏或停止按钮；
+  // 只要还在生成中就绝不能判成「只回文字」，否则会在第 25s 把正在出的图直接掐断。
+  if (/(正在生成图片|图片生成中|正在为您生成|正在绘制|生成图片中|正在绘图|绘制中)/.test(text)) return null;
+  const stopBtn = document.querySelector('[data-testid*="stop" i], [data-testid*="break" i], [aria-label*="停止生成"], [aria-label*="终止"]');
+  if (stopBtn) {
+    const r = stopBtn.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return null;
+  }
+  return text.slice(-300);
 })()`;
 
 /** 当前页面有哪些 testid 锚点（差异化了就靠它重新对锚点） */

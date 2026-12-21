@@ -120,78 +120,96 @@
       </a-form>
     </a-card>
 
-    <!-- 卡片 2：提示词反推（VLM API） -->
+    <!-- 卡片 2：提示词反推模式（免配置直出 / 外部 VLM API） -->
     <a-card size="small" class="section-card">
       <template #title>
-        <span>提示词反推（OpenAI 兼容 VLM API）</span>
+        <span>提示词反推模式</span>
       </template>
       <template #extra>
-        <a-button size="small" :loading="askTesting" @click="onTestAskVlm">测试连接</a-button>
+        <a-button v-if="askForm.channel === 'vlm'" size="small" :loading="askTesting" @click="onTestAskVlm">测试连接</a-button>
       </template>
 
       <a-form layout="vertical" size="small">
-        <a-row :gutter="12">
-          <a-col :xs="24" :sm="14">
-            <a-form-item label="VLM API 地址" help="OpenAI 兼容协议：POST {地址}/chat/completions">
-              <a-input v-model:value="askForm.baseUrl" placeholder="例如 https://api.example.com/v1" />
-            </a-form-item>
-          </a-col>
-          <a-col :xs="24" :sm="10">
-            <a-form-item label="反推模型" help="点「获取模型」按地址和 Key 拉取列表，也可直接手输">
-              <div class="model-picker">
-                <a-auto-complete
-                  v-model:value="askForm.model"
-                  :options="filteredModelOptions"
-                  placeholder="例如 gpt-4o / qwen-vl-max"
-                  allow-clear
-                  style="flex: 1; min-width: 0"
+        <a-form-item label="抠图提示词来源">
+          <a-radio-group v-model:value="askForm.channel" button-style="solid" size="small">
+            <a-radio-button value="direct">免配置直出（无需 API Key）</a-radio-button>
+            <a-radio-button value="vlm">外部 VLM API 反推（高精度，可配置）</a-radio-button>
+          </a-radio-group>
+        </a-form-item>
+
+        <a-alert
+          v-if="askForm.channel === 'direct'"
+          type="success"
+          show-icon
+          message="已启用免配置直出：无需填写任何 API Key，登录豆包即可直接拖图抠图"
+          description="系统会自动使用内置通用抠图提示词搭配你的参考图交给豆包出图；如需按品类精细反推提示词，可随时切换到「外部 VLM API 反推」并填写视觉模型配置。"
+          style="margin-bottom: 4px"
+        />
+
+        <template v-else>
+          <a-row :gutter="12">
+            <a-col :xs="24" :sm="14">
+              <a-form-item label="VLM API 地址" help="OpenAI 兼容协议：POST {地址}/chat/completions">
+                <a-input v-model:value="askForm.baseUrl" placeholder="例如 https://api.example.com/v1" />
+              </a-form-item>
+            </a-col>
+            <a-col :xs="24" :sm="10">
+              <a-form-item label="反推模型" help="点「获取模型」按地址和 Key 拉取列表，也可直接手输">
+                <div class="model-picker">
+                  <a-auto-complete
+                    v-model:value="askForm.model"
+                    :options="filteredModelOptions"
+                    placeholder="例如 gpt-4o / qwen-vl-max"
+                    allow-clear
+                    style="flex: 1; min-width: 0"
+                  />
+                  <a-button size="small" :loading="askModelsLoading" @click="onFetchAskModels">获取模型</a-button>
+                </div>
+              </a-form-item>
+            </a-col>
+          </a-row>
+
+          <a-row :gutter="12">
+            <a-col :xs="24" :sm="16">
+              <a-form-item label="反推 API Key">
+                <a-input-password
+                  v-model:value="askApiKeyInput"
+                  :placeholder="askForm.keyConfigured
+                    ? `已配置（${askForm.keySource === 'env' ? '环境变量 CUTOUT_ASK_API_KEY' : 'data/ai-config.json'}），留空即不改动`
+                    : '未配置：粘贴后点「保存全部设置」'"
                 />
-                <a-button size="small" :loading="askModelsLoading" @click="onFetchAskModels">获取模型</a-button>
-              </div>
-            </a-form-item>
-          </a-col>
-        </a-row>
+                <div class="field-status">
+                  <a-tag :color="askForm.keyConfigured ? 'green' : 'default'">
+                    {{ askForm.keyConfigured ? '已配置' : '未配置' }}
+                  </a-tag>
+                  <span class="hint">密钥仅存本地 0600 文件，界面绝不回显明文</span>
+                </div>
+              </a-form-item>
+            </a-col>
+            <a-col :xs="24" :sm="8">
+              <a-form-item label="推理强度" help="OpenAI 标准 /models 不返回档位列表；已内置全档位，若中转站返回了该模型档位会自动同步">
+                <a-select
+                  v-model:value="askForm.reasoningEffort"
+                  :options="reasoningEffortOptions"
+                />
+              </a-form-item>
+            </a-col>
+          </a-row>
 
-        <a-row :gutter="12">
-          <a-col :xs="24" :sm="16">
-            <a-form-item label="反推 API Key">
-              <a-input-password
-                v-model:value="askApiKeyInput"
-                :placeholder="askForm.keyConfigured
-                  ? `已配置（${askForm.keySource === 'env' ? '环境变量 CUTOUT_ASK_API_KEY' : 'data/ai-config.json'}），留空即不改动`
-                  : '未配置：粘贴后点「保存全部设置」'"
-              />
-              <div class="field-status">
-                <a-tag :color="askForm.keyConfigured ? 'green' : 'default'">
-                  {{ askForm.keyConfigured ? '已配置' : '未配置' }}
-                </a-tag>
-                <span class="hint">密钥仅存本地 0600 文件，界面绝不回显明文</span>
-              </div>
-            </a-form-item>
-          </a-col>
-          <a-col :xs="24" :sm="8">
-            <a-form-item label="推理强度" help="OpenAI 标准 /models 不返回档位列表；已内置全档位，若中转站返回了该模型档位会自动同步">
-              <a-select
-                v-model:value="askForm.reasoningEffort"
-                :options="reasoningEffortOptions"
-              />
-            </a-form-item>
-          </a-col>
-        </a-row>
-
-        <a-alert
-          v-if="askTestResult"
-          :type="askTestResult.ok ? 'success' : 'error'"
-          show-icon
-          :message="askTestResult.message"
-          style="margin-bottom: 8px"
-        />
-        <a-alert
-          v-if="askForm.missing?.length"
-          type="warning"
-          show-icon
-          :message="`VLM 反推配置未完整，当前缺：${askForm.missing.join(' / ')}`"
-        />
+          <a-alert
+            v-if="askTestResult"
+            :type="askTestResult.ok ? 'success' : 'error'"
+            show-icon
+            :message="askTestResult.message"
+            style="margin-bottom: 8px"
+          />
+          <a-alert
+            v-if="askForm.missing?.length"
+            type="warning"
+            show-icon
+            :message="`VLM 反推配置未完整，当前缺：${askForm.missing.join(' / ')}`"
+          />
+        </template>
       </a-form>
     </a-card>
 
@@ -455,6 +473,7 @@ const askTestResult = ref(null);
 const askApiKeyInput = ref('');
 const askReasoningEfforts = ref(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const askForm = reactive({
+  channel: 'direct',
   baseUrl: '',
   model: '',
   reasoningEffort: 'medium',
@@ -513,6 +532,7 @@ async function onFetchAskModels() {
 async function loadAsk() {
   const r = await fetchCutoutAskConfig();
   Object.assign(askForm, {
+    channel: r?.channel === 'vlm' ? 'vlm' : 'direct',
     baseUrl: r?.baseUrl ?? '',
     model: r?.model ?? '',
     reasoningEffort: r?.reasoningEffort ?? 'medium',
@@ -527,12 +547,14 @@ async function onSaveAsk() {
   savingAsk.value = true;
   try {
     const r = await saveCutoutAskConfig({
+      channel: askForm.channel,
       baseUrl: askForm.baseUrl,
       model: askForm.model,
       reasoningEffort: askForm.reasoningEffort,
       ...(askApiKeyInput.value.trim() ? { apiKey: askApiKeyInput.value.trim() } : {}),
     });
     Object.assign(askForm, {
+      channel: r?.channel === 'vlm' ? 'vlm' : 'direct',
       baseUrl: r?.baseUrl ?? askForm.baseUrl,
       model: r?.model ?? askForm.model,
       reasoningEffort: r?.reasoningEffort ?? askForm.reasoningEffort,
@@ -638,6 +660,7 @@ async function onSaveAll() {
         doubaoAccounts: doubaoDraft.value.map(({ id, label, profile, port }) => ({ id, label, profile, port })),
       }),
       saveCutoutAskConfig({
+        channel: askForm.channel,
         baseUrl: askForm.baseUrl,
         model: askForm.model,
         reasoningEffort: askForm.reasoningEffort,
@@ -664,6 +687,7 @@ async function onSaveAll() {
     }));
 
     Object.assign(askForm, {
+      channel: askRes?.channel === 'vlm' ? 'vlm' : 'direct',
       baseUrl: askRes?.baseUrl ?? askForm.baseUrl,
       model: askRes?.model ?? askForm.model,
       reasoningEffort: askRes?.reasoningEffort ?? askForm.reasoningEffort,

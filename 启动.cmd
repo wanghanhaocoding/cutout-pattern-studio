@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  Temu Seller Workbench - unified launcher (just double-click)
+rem  Cutout & Pattern Studio - unified launcher (just double-click)
 rem
 rem  ASCII-only ON PURPOSE: cmd.exe reads a .bat/.cmd byte-wise
 rem  and re-reads after each command, so changing the codepage
@@ -20,10 +20,24 @@ where node >nul 2>nul
 if errorlevel 1 (
   echo.
   echo [ERROR] "node" was not found in PATH.
-  echo         Please install Node.js ^(v22 or newer^) first.
+  echo         Please install Node.js ^(v22 or newer^) from https://nodejs.org/ first.
   echo.
   pause
   exit /b 1
+)
+
+if not exist "node_modules" (
+  echo.
+  echo [INFO] First-time launch detected: installing dependencies ^(npm install^)...
+  echo.
+  call npm install
+  if errorlevel 1 (
+    echo.
+    echo [ERROR] npm install failed. Please check your network and retry.
+    echo.
+    pause
+    exit /b 1
+  )
 )
 
 node "scripts\launch.mjs" %*

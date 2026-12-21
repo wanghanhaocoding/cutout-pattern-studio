@@ -1,5 +1,19 @@
 <template>
   <div class="swap-page">
+    <a-alert
+      v-if="!doubao.loggedIn"
+      class="mb"
+      type="info"
+      show-icon
+    >
+      <template #message>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+          <span><b>首次使用只需一步：</b>扫码登录豆包即可开始场景换图（无需配置 API Key）</span>
+          <a-button size="small" type="primary" :loading="doubaoOpening" @click="openDoubao">打开豆包扫码登录</a-button>
+        </div>
+      </template>
+    </a-alert>
+
     <a-card size="small" class="mb">
       <template #title>
         <span>场景换图</span>

@@ -43,10 +43,17 @@ export const CORNER_BAK_DIR = '.cornerbak';
 /** 单角背景纵深上限（占短边比例）：超过就认为不是圆角 */
 export const CORNER_MAX_RATIO = 0.15;
 /**
- * 裁到内容 bbox 之后，背景占 bbox 面积的上限。超过它 → 背景铺在图案之间，是设计本身的白底，不能填。
- * 实测：圆角地垫 0.24%（该补），白底涂鸦收纳箱 26.6%（不能动）。
+ * 裁到内容 bbox 之后，背景占 bbox 面积的上限（两档）：
+ *   · 超过 15%：一定是大面积白底涂鸦/散点印花（白底属于设计本身）；
+ *   · 即使在 3.5%~15% 之间（且未触发单角纵深安全阀），也远超四角圆角合理面积（0.2%~1.5%），同样不能填。
  */
 export const INNER_BG_MAX_RATIO = 0.15;
+const CORNER_AREA_MAX_RATIO = 0.035;
+/**
+ * 只有透明或近纯白四角才可能是豆包留下的圆角白边；深色/彩色四角（如格子、黑边条）一定属于图案本身。
+ */
+const BG_MIN_LIGHT = 220;
+const BG_MAX_CHROMA = 30;
 /**
  * 裁边允许的画幅比例偏移（相对原画布）。超过它 → 判定裁掉的是图案本身，整张不动。
  *
@@ -163,6 +170,26 @@ export async function squareCorners(file) {
     }
   }
   const bg = corners[0];
+  // 真实圆角留白只可能是透明或近纯白；深色/彩色四角（如深蓝格子地垫、黑边条）属于图案本身，绝不能当背景填掉
+  const cornerAlpha = (x, y) => {
+    let a = 0, n = 0;
+    for (let dy = 0; dy < SAMPLE && y + dy < H; dy++) {
+      for (let dx = 0; dx < SAMPLE && x + dx < W; dx++) {
+        a += data[((y + dy) * W + (x + dx)) * C + 3];
+        n += 1;
+      }
+    }
+    return n ? a / n : 255;
+  };
+  const avgCornerAlpha = (cornerAlpha(0, 0) + cornerAlpha(W - SAMPLE, 0) + cornerAlpha(0, H - SAMPLE) + cornerAlpha(W - SAMPLE, H - SAMPLE)) / 4;
+  const bgMin = Math.min(bg[0], bg[1], bg[2]);
+  const bgMax = Math.max(bg[0], bg[1], bg[2]);
+  if (avgCornerAlpha >= 200 && (bgMin < BG_MIN_LIGHT || (bgMax - bgMin) > BG_MAX_CHROMA)) {
+    return {
+      ok: true, changed: false, file: abs,
+      message: `四角为深色/彩色（RGB ${bg.map(Math.round).join(',')}，属于图案本身），未补角`,
+    };
+  }
   const mask = borderConnectedBg(data, W, H, C, bg);
   const isBgAt = (x, y) => mask[y * W + x] === 1;
 
@@ -192,12 +219,57 @@ export async function squareCorners(file) {
     return { ok: true, changed: false, file: abs, message: `本来就是直角（尺寸 ${W}×${H}）` };
   }
 
-  // 分清「多余留白」和「设计本身的白底」：白底印花（涂鸦/散点）一点都不能填
+  // 分清「多余留白」和「大面积白底印花」：白底涂鸦/散点（>15%）直接判定为设计白底
   const innerBgRatio = bgCount / (cw * ch);
   if (innerBgRatio > INNER_BG_MAX_RATIO) {
     return {
       ok: true, changed: false, file: abs,
       message: `背景占画面 ${(innerBgRatio * 100).toFixed(1)}%（超过 ${(INNER_BG_MAX_RATIO * 100).toFixed(0)}%），白底属于设计本身，未补角`,
+    };
+  }
+
+  // 安全阀：角落背景纵深超过短边的 15% → 判定不是圆角（是主体缺一块）
+  const shortFull = Math.min(W, H);
+  const depthAt = (cx, cy, dx, dy) => {
+    let d = 0;
+    let x = cx, y = cy;
+    while (x >= 0 && x < W && y >= 0 && y < H && isBgAt(x, y)) { d += 1; x += dx; y += dy; }
+    return d;
+  };
+  const maxDepthFull = Math.max(
+    depthAt(0, 0, 1, 1), depthAt(W - 1, 0, -1, 1), depthAt(0, H - 1, 1, -1), depthAt(W - 1, H - 1, -1, -1),
+  );
+  if (maxDepthFull > shortFull * CORNER_MAX_RATIO) {
+    return {
+      ok: true, changed: false, file: abs,
+      message: `角落背景纵深 ${maxDepthFull}px 超过短边上限 ${Math.round(shortFull * CORNER_MAX_RATIO)}px，判定不是圆角，未补角`,
+    };
+  }
+
+  // 几何与面积精检：真实四角圆角只出现在四个小角（总面积通常 0.2%~1.5%），且四边中段（25%~75%）紧贴主体；
+  // 若边中段仍有大面积与外缘连通的浅色背景，或背景占比超 3.5%，说明浅色/奶油底是插画设计本身的背景（如 501718109784），不能填。
+  const edgeMidBgRatio = (edge) => {
+    let total = 0, hit = 0;
+    if (edge === 'top' || edge === 'bottom') {
+      const y = edge === 'top' ? y0 : y1;
+      const sx = x0 + Math.floor(cw * 0.25);
+      const ex = x0 + Math.ceil(cw * 0.75);
+      for (let x = sx; x < ex; x++) { total += 1; if (mask[y * W + x]) hit += 1; }
+    } else {
+      const x = edge === 'left' ? x0 : x1;
+      const sy = y0 + Math.floor(ch * 0.25);
+      const ey = y0 + Math.ceil(ch * 0.75);
+      for (let y = sy; y < ey; y++) { total += 1; if (mask[y * W + x]) hit += 1; }
+    }
+    return total ? hit / total : 0;
+  };
+  const maxMidEdge = Math.max(
+    edgeMidBgRatio('top'), edgeMidBgRatio('bottom'), edgeMidBgRatio('left'), edgeMidBgRatio('right'),
+  );
+  if (maxMidEdge > 0.08 || innerBgRatio > CORNER_AREA_MAX_RATIO) {
+    return {
+      ok: true, changed: false, file: abs,
+      message: `边缘浅色底占比 ${(innerBgRatio * 100).toFixed(1)}%（中段 ${(maxMidEdge * 100).toFixed(0)}%），白底属于设计本身而非圆角，未补角`,
     };
   }
 
@@ -221,24 +293,6 @@ export async function squareCorners(file) {
     const srcStart = ((y0 + y) * W + x0) * C;
     data.copy(crop, y * cw * C, srcStart, srcStart + cw * C);
     for (let x = 0; x < cw; x++) cMask[y * cw + x] = mask[(y0 + y) * W + x0 + x];
-  }
-
-  // 安全阀：角落背景纵深超过短边的 15% → 判定不是圆角（是主体缺一块）
-  const shortFull = Math.min(W, H);
-  const depthAt = (cx, cy, dx, dy) => {
-    let d = 0;
-    let x = cx, y = cy;
-    while (x >= 0 && x < W && y >= 0 && y < H && isBgAt(x, y)) { d += 1; x += dx; y += dy; }
-    return d;
-  };
-  const maxDepthFull = Math.max(
-    depthAt(0, 0, 1, 1), depthAt(W - 1, 0, -1, 1), depthAt(0, H - 1, 1, -1), depthAt(W - 1, H - 1, -1, -1),
-  );
-  if (maxDepthFull > shortFull * CORNER_MAX_RATIO) {
-    return {
-      ok: true, changed: false, file: abs,
-      message: `角落背景纵深 ${maxDepthFull}px 超过短边上限 ${Math.round(shortFull * CORNER_MAX_RATIO)}px，判定不是圆角，未补角`,
-    };
   }
 
   // 取色：先把内容掩膜「腐蚀」 K 像素，取样点只从腐蚀后的区域取 ——

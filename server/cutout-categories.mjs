@@ -33,7 +33,26 @@ export const MAX_CATEGORIES = 50;
 /** 单个品类最多几个命中词 */
 export const MAX_KEYWORDS = 20;
 
-const DEFAULTS = { categories: [] };
+/** 首次未自定义 categories.json 时的内置开箱品类词模板（用户保存后以本地文件为准） */
+const DEFAULTS = {
+  categories: [
+    {
+      name: '地垫',
+      keywords: ['地垫', '门垫', '脚垫'],
+      instruction: '我做 POD 项目的，我现在想要按照图片原比例去扣这张图完整的图案，用于商品印刷，请你给我生成超详细抠图中文提示词，一段话发给我不要分段。需要扣一件商品的，铺满的平面图，全铺满，要求四个角是直角，不是圆角',
+    },
+    {
+      name: '盖毯',
+      keywords: ['盖毯', '毛毯', '毯'],
+      instruction: '我做 POD 项目的，我现在想要按照图片原比例去扣这张图完整的图案，用于商品印刷，请你给我生成超详细抠图中文提示词，一段话发给我不要分段。需要扣一件商品的，铺满的平面图，全铺满，2:3',
+    },
+    {
+      name: '收纳箱',
+      keywords: ['收纳', '收纳箱', '储物箱'],
+      instruction: '我做 POD 商品印刷，现在需要把参考图中立体收纳箱【仅正立面（朝前的一面）】表面的完整印刷图案提取成可直接印刷的平面稿。请你给我生成一段超详细、自然流畅的中文抠图提示词（一段话连续输出，不要分段、不要解释）：1）明确要求只提取收纳箱正立面这一面的图案，完全忽略顶盖、左右侧面、转角透视、拉链、提手、黑色包边与房间背景；2）忠实描述正面图案的底色、图形元素、色彩层次、笔触质感与自然的疏密比例（不要强行编写死板的行列数字或像素坐标，避免误把侧面透视算进正面）；3）将斜拍透视校正为正面平视、无褶皱、无阴影、边缘干净清晰的平面印刷图，铺满整个画布、四周无留白无边框，四个角为清晰的90度直角。',
+    },
+  ],
+};
 
 /** 关键词收口：数组或「逗号/分号/空格」分隔的字符串都认，trim + 去重 + 限量 */
 function normalizeKeywords(raw) {
@@ -138,9 +157,18 @@ export function categoryMapFor(inAbs) {
   return map;
 }
 
-/** 单张图的品类；目录不存在/账本没有这张图 → null */
+/** 单张图的品类；优先按完整文件名查，传无扩展名主干时也兜底匹配；目录不存在/账本没有这张图 → null */
 export function categoryForImage(name, inAbs) {
-  return categoryMapFor(inAbs).get(name) ?? null;
+  const key = String(name ?? '').trim();
+  if (!key) return null;
+  const map = categoryMapFor(inAbs);
+  if (map.has(key)) return map.get(key) ?? null;
+  if (!path.extname(key)) {
+    for (const [file, cat] of map.entries()) {
+      if (path.basename(file, path.extname(file)) === key) return cat ?? null;
+    }
+  }
+  return null;
 }
 
 /**

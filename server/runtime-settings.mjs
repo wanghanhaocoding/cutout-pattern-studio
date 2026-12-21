@@ -18,7 +18,8 @@ export const RUNTIME_SETTINGS_FILE = process.env.CUTOUT_RUNTIME_FILE
 
 export const RUNTIME_DEFAULTS = Object.freeze({
   chromePath: '',
-  taojinEnabled: true,
+  // 开源开箱默认关闭淘金出海拉取（纯本地抠图/换图零干扰）；需要淘金的用户在设置页一键开启
+  taojinEnabled: false,
   taojinProfile: '',
   taojinPort: 9226,
 });
@@ -34,7 +35,7 @@ export function loadRuntimeSettings() {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...RUNTIME_DEFAULTS };
     return {
       chromePath: typeof raw.chromePath === 'string' ? raw.chromePath.trim() : '',
-      taojinEnabled: raw.taojinEnabled === undefined ? true : Boolean(raw.taojinEnabled),
+      taojinEnabled: raw.taojinEnabled === undefined ? RUNTIME_DEFAULTS.taojinEnabled : Boolean(raw.taojinEnabled),
       taojinProfile: typeof raw.taojinProfile === 'string' ? raw.taojinProfile.trim() : '',
       taojinPort: validPort(raw.taojinPort, RUNTIME_DEFAULTS.taojinPort),
     };
