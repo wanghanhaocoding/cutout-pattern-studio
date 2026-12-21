@@ -25,13 +25,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
-      - name: Install dependencies & build frontend
+      - name: Install dependencies (official npm registry)
         shell: pwsh
         run: |
-          npm ci
-          npm run build
+          # 本地 package-lock.json 指向国内 npmmirror，GitHub 美国机房直连易超时；CI 改走官方 npmjs 源
+          Remove-Item -Path 'package-lock.json' -Force -ErrorAction SilentlyContinue
+          npm install --no-audit --no-fund --registry=https://registry.npmjs.org
+
+      - name: Build frontend
+        shell: pwsh
+        run: npm run build
 
       - name: Run unit checks
         shell: pwsh
@@ -56,7 +60,7 @@ jobs:
           foreach ($dir in @('server', 'scripts', 'dist')) {
             Copy-Item (Join-Path $PWD $dir) (Join-Path $pkgDir $dir) -Recurse -Force
           }
-          foreach ($file in @('package.json', 'package-lock.json', '启动.cmd', '停止.cmd', 'README.md', 'DISCLAIMER.md', 'LICENSE')) {
+          foreach ($file in @('package.json', '启动.cmd', '停止.cmd', 'README.md', 'DISCLAIMER.md', 'LICENSE')) {
             if (Test-Path (Join-Path $PWD $file)) {
               Copy-Item (Join-Path $PWD $file) (Join-Path $pkgDir $file) -Force
             }
@@ -65,7 +69,7 @@ jobs:
           # 只装生产依赖（排除 Vite / Tailwind / concurrently 等开发依赖，显著减小体积）
           Push-Location $pkgDir
           try {
-            npm ci --omit=dev
+            npm install --omit=dev --no-audit --no-fund --registry=https://registry.npmjs.org
           } finally {
             Pop-Location
           }
