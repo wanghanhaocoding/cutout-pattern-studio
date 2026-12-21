@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  Temu Seller Workbench - stopper (just double-click)
+rem  Cutout & Pattern Studio - stopper (just double-click)
 rem
 rem  Stops the backend (8787) and frontend (5173) started by
 rem  启动.cmd / npm run start:app, and closes their service windows.
@@ -21,17 +21,23 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-where node >nul 2>nul
-if errorlevel 1 (
+set "NODE_BIN="
+if exist "runtime\node.exe" (
+  set "NODE_BIN=%CD%\runtime\node.exe"
+) else (
+  where node >nul 2>nul
+  if not errorlevel 1 set "NODE_BIN=node"
+)
+
+if not defined NODE_BIN (
   echo.
-  echo [ERROR] "node" was not found in PATH.
-  echo         Please install Node.js ^(v22 or newer^) first.
+  echo [ERROR] "node" was not found in PATH and no bundled runtime\node.exe exists.
   echo.
   pause
   exit /b 1
 )
 
-node "scripts\stop.mjs" %*
+"%NODE_BIN%" "scripts\stop.mjs" %*
 set "RC=%ERRORLEVEL%"
 
 echo.

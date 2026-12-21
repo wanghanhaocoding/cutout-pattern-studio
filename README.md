@@ -36,11 +36,16 @@
 
 ## 快速开始（零配置上手）
 
-### 方式一：Windows 一键双击（推荐）
-- 直接双击根目录 **`启动.cmd`**：首次运行会自动执行 `npm install` 安装依赖，随后拉起前后端并自动打开工作台 `http://localhost:5173`。
-- 停止服务：双击根目录 **`停止.cmd`**。
+### 方式一：下载 Windows 绿色免安装版（推荐，无需安装 Node.js）
+1. 前往 [**Releases 页面**](https://github.com/wanghanhaocoding/cutout-pattern-studio/releases/latest) 下载 `cutout-pattern-studio-windows-x64.zip` 并解压；
+2. 双击目录里的 **`启动.cmd`**（已内置便携版 Node.js 运行时，自动拉起本地服务并打开浏览器 `http://127.0.0.1:8787`）；
+3. 退出时双击 **`停止.cmd`**。
 
-### 方式二：命令行启动
+> 如 Windows 首次运行弹出 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+
+### 方式二：源码运行（需 Node.js >= 22）
+- **Windows 一键启动**：直接双击根目录 **`启动.cmd`**（首次运行会自动执行 `npm install`，随后拉起前后端并打开 `http://localhost:5173`）。
+- **命令行启动**：
 ```bash
 # 1. 安装依赖
 npm install
@@ -49,11 +54,14 @@ npm install
 npm run dev:all
 ```
 
-打开 `http://localhost:5173` 后只需 **1 步** 即可开始使用：
+打开工作台后只需 **1 步** 即可开始使用：
 1. 点击页面顶部的 **「打开豆包扫码登录」** 完成登录（登录态仅保存在你本机）；
 2. 直接拖入商品图即可 **批量抠图**，或切到 **「场景换图」** 上传场景底图 + 图案开始换图（无需配置任何 API Key）。
 
 > 如需更精细的品类反推效果、双账号并行加速或淘金出海订单拉取，随时进入顶栏 **「设置」** 页开启即可。
+
+### 自动构建发布包（维护者）
+仓库内置了 `.github/workflows/release.yml`：推送 `v*` 标签（如 `git tag v0.1.0 && git push --tags`），或在 GitHub 仓库的 **Actions → Release Windows Portable → Run workflow** 手动触发，即会自动打包最新 Windows 绿色免安装版并发布到 Releases。
 
 ---
 

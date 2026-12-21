@@ -56,7 +56,61 @@ const SERVER_STARTED_AT = new Date().toISOString();
 const ALLOWED_ORIGINS = new Set([
   'http://localhost:5173', 'http://127.0.0.1:5173',
   'http://localhost:4173', 'http://127.0.0.1:4173',
+  `http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`,
 ]);
+
+/** 生产/绿色便携版静态前端目录（dist/index.html 存在时，同端口直接提供网页，无需再起 Vite） */
+const DIST_DIR = path.resolve(process.cwd(), 'dist');
+const DIST_INDEX = path.join(DIST_DIR, 'index.html');
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+};
+
+/** 托管构建好的前端静态资源（含 SPA 路由回退）；未命中或 dist 不存在返回 false */
+function tryServeDist(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (pathname.startsWith('/api/')) return false;
+  if (!fs.existsSync(DIST_INDEX)) return false;
+
+  let rel = '/';
+  try { rel = decodeURIComponent(pathname || '/'); } catch { return false; }
+  const cleanRel = rel.replace(/^\/+/, '');
+  const candidate = cleanRel ? path.resolve(DIST_DIR, cleanRel) : DIST_INDEX;
+  if (candidate !== DIST_DIR && !candidate.startsWith(DIST_DIR + path.sep)) return false;
+
+  let target = null;
+  if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    target = candidate;
+  } else if (!path.extname(cleanRel)) {
+    // Vue Router History 模式路由（/pod/cutout、/pod/pattern、/settings 等）回退到 index.html
+    target = DIST_INDEX;
+  } else {
+    return false;
+  }
+
+  const ext = path.extname(target).toLowerCase();
+  const mime = STATIC_MIME[ext] || 'application/octet-stream';
+  const cache = target.startsWith(path.join(DIST_DIR, 'assets') + path.sep)
+    ? 'public, max-age=31536000, immutable'
+    : 'no-cache';
+  const buf = fs.readFileSync(target);
+  res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buf.length, 'Cache-Control': cache });
+  res.end(req.method === 'HEAD' ? undefined : buf);
+  return true;
+}
 
 const TOKEN_FILE = path.join(process.cwd(), 'data', 'api-token.txt');
 function loadApiToken() {
@@ -945,6 +999,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(204, cors);
       return res.end();
     }
+    // 绿色免安装版：非 /api/* 的页面与静态资源直接由后端托管（无需启动 Vite）
+    if (tryServeDist(req, res, url.pathname)) return;
     if (origin && !ALLOWED_ORIGINS.has(origin)) {
       return json(res, 403, { ok: false, error: '来源不允许', message: '来源不允许' }, cors);
     }

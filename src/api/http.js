@@ -1,6 +1,10 @@
 import axios from 'axios';
 
-const BASE = import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8787';
+// 生产构建且由本机后端同源托管时直接走相对路径（自定义 PORT 也能无缝匹配）；开发模式走 Vite → 8787
+const BASE = import.meta.env.VITE_API_BASE
+  ?? (import.meta.env.PROD && typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)
+    ? ''
+    : 'http://127.0.0.1:8787');
 
 const http = axios.create({
   baseURL: BASE,

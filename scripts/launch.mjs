@@ -22,6 +22,7 @@
  *   LAUNCH_API_PORT / LAUNCH_WEB_PORT
  */
 
+import fs from 'node:fs';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -30,6 +31,9 @@ import { fileURLToPath } from 'node:url';
 import { installLogger, logConfig, currentLogFile } from '../server/logger.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORTABLE_NODE = path.join(ROOT, 'runtime', 'node.exe');
+const DIST_INDEX = path.join(ROOT, 'dist', 'index.html');
+const VITE_PKG = path.join(ROOT, 'node_modules', 'vite', 'package.json');
 
 const log = installLogger({ name: 'launcher' });
 
@@ -38,7 +42,6 @@ const WEB_PORT = Number(process.env.LAUNCH_WEB_PORT ?? 5173);
 const API_HOSTS = ['127.0.0.1'];
 /** Vite 实测只监听 [::1]，但顺序兜住 127.0.0.1 与 localhost 两种情形 */
 const WEB_HOSTS = ['::1', '127.0.0.1', 'localhost'];
-const WEB_URL = `http://localhost:${WEB_PORT}`;
 
 const WAIT_TIMEOUT_MS = 90_000;
 const POLL_INTERVAL_MS = 1000;
@@ -48,6 +51,13 @@ const flags = new Set(process.argv.slice(2));
 const noOpen = flags.has('--no-open');
 const dryRun = flags.has('--dry-run');
 const checkOnly = flags.has('--check');
+// 绿色免安装模式（单进程：后端 8787 同时托管构建好的 dist 前端，无需 Vite / 系统 Node）：
+// 显式传 --portable，或存在内置 runtime/node.exe，或已编译 dist 且未安装开发依赖 vite 时自动启用。
+const PORTABLE_MODE = flags.has('--portable')
+  || fs.existsSync(PORTABLE_NODE)
+  || (fs.existsSync(DIST_INDEX) && !fs.existsSync(VITE_PKG));
+const NODE_CMD = fs.existsSync(PORTABLE_NODE) ? `"${PORTABLE_NODE}"` : `"${process.execPath}"`;
+const WEB_URL = PORTABLE_MODE ? `http://127.0.0.1:${API_PORT}` : `http://localhost:${WEB_PORT}`;
 
 /** 能在 timeoutMs 内连上 → 认为在监听 */
 function probe(port, host, timeoutMs = PROBE_TIMEOUT_MS) {
@@ -87,11 +97,21 @@ function spawnWindow(title, commandLine) {
 
 /** 决定「要起哪个」；返回 { label, windowTitle, commandLine } 或 null（都已就绪） */
 function planStart({ apiUp, webUp }) {
+  if (PORTABLE_MODE) {
+    if (!apiUp) {
+      return {
+        label: '本地服务（绿色单进程模式）',
+        windowTitle: '批量抠图 & 场景换图工作台 · 服务',
+        commandLine: `${NODE_CMD} server/api-server.mjs`,
+      };
+    }
+    return null;
+  }
   if (!apiUp && !webUp) {
     return { label: '后端 + 前端', windowTitle: '批量抠图 & 场景换图工作台 · 服务', commandLine: 'npm run dev:all' };
   }
   if (!apiUp) {
-    return { label: '仅后端', windowTitle: '批量抠图 & 场景换图工作台 · 后端', commandLine: 'node server/api-server.mjs' };
+    return { label: '仅后端', windowTitle: '批量抠图 & 场景换图工作台 · 后端', commandLine: `${NODE_CMD} server/api-server.mjs` };
   }
   if (!webUp) {
     return { label: '仅前端', windowTitle: '批量抠图 & 场景换图工作台 · 前端', commandLine: `npx vite --port ${WEB_PORT} --strictPort` };
@@ -106,19 +126,20 @@ function openBrowser() {
 }
 
 async function main() {
-  console.log('批量抠图 & 场景换图工作台 · 启动器');
-  console.log(`仓库根目录：${ROOT}\n`);
-  log.info(`启动器开始 · node ${process.version} pid=${process.pid} 参数=${process.argv.slice(2).join(' ') || '(无)'}`);
-  log.info(`端口：后端 ${API_PORT} · 前端 ${WEB_PORT} · 日志：${logConfig().dir}`);
+  console.log(`批量抠图 & 场景换图工作台 · 启动器${PORTABLE_MODE ? '（绿色免安装版）' : ''}`);
+  console.log(`工作目录：${ROOT}\n`);
+  log.info(`启动器开始 · node ${process.version} pid=${process.pid} mode=${PORTABLE_MODE ? 'portable' : 'dev'} 参数=${process.argv.slice(2).join(' ') || '(无)'}`);
+  log.info(`端口：后端 ${API_PORT}${PORTABLE_MODE ? '（含网页）' : ` · 前端 ${WEB_PORT}`} · 日志：${logConfig().dir}`);
 
-  const [apiUp, webUp] = await Promise.all([
-    anyListening(API_PORT, API_HOSTS),
-    anyListening(WEB_PORT, WEB_HOSTS),
-  ]);
+  const apiUp = await anyListening(API_PORT, API_HOSTS);
+  const webUp = PORTABLE_MODE ? apiUp : await anyListening(WEB_PORT, WEB_HOSTS);
 
-  console.log(`后端 127.0.0.1:${API_PORT}   ${apiUp ? '✓ 已在运行' : '✗ 未启动'}`);
-  console.log(`前端 localhost:${WEB_PORT}   ${webUp ? '✓ 已在运行' : '✗ 未启动'}\n`);
-  log.info(`探测结果：后端(127.0.0.1:${API_PORT})=${apiUp ? '在运行' : '未启动'} 前端(localhost:${WEB_PORT})=${webUp ? '在运行' : '未启动'}`);
+  console.log(`服务 127.0.0.1:${API_PORT}   ${apiUp ? '✓ 已在运行' : '✗ 未启动'}`);
+  if (!PORTABLE_MODE) {
+    console.log(`前端 localhost:${WEB_PORT}   ${webUp ? '✓ 已在运行' : '✗ 未启动'}`);
+  }
+  console.log('');
+  log.info(`探测结果：后端(127.0.0.1:${API_PORT})=${apiUp ? '在运行' : '未启动'}${PORTABLE_MODE ? '' : ` 前端(localhost:${WEB_PORT})=${webUp ? '在运行' : '未启动'}`}`);
 
   if (checkOnly) {
     process.exit(apiUp && webUp ? 0 : 1);
@@ -132,7 +153,7 @@ async function main() {
       console.log(`          窗口标题：${plan.windowTitle}`);
       console.log(`          命令：    ${plan.commandLine}`);
     } else {
-      console.log('[dry-run] 两个服务都已在运行，无需启动。');
+      console.log('[dry-run] 服务已在运行，无需启动。');
     }
     console.log(`[dry-run] 就绪后打开：${WEB_URL}`);
     return;
@@ -143,8 +164,8 @@ async function main() {
     log.info(`执行：${plan.commandLine}（窗口：${plan.windowTitle}）`);
     spawnWindow(plan.windowTitle, plan.commandLine);
   } else {
-    console.log('→ 两个服务都已就绪，无需启动。');
-    log.info('两个服务都已就绪，无需启动');
+    console.log('→ 服务已就绪，无需重复启动。');
+    log.info('服务已就绪，无需重复启动');
   }
 
   let ready = apiUp && webUp;
@@ -153,10 +174,8 @@ async function main() {
     const deadline = Date.now() + WAIT_TIMEOUT_MS;
     while (Date.now() < deadline) {
       await sleep(POLL_INTERVAL_MS);
-      const [a, w] = await Promise.all([
-        anyListening(API_PORT, API_HOSTS),
-        anyListening(WEB_PORT, WEB_HOSTS),
-      ]);
+      const a = await anyListening(API_PORT, API_HOSTS);
+      const w = PORTABLE_MODE ? a : await anyListening(WEB_PORT, WEB_HOSTS);
       if (a && w) { ready = true; break; }
       process.stdout.write('.');
     }

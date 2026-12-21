@@ -16,17 +16,33 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-where node >nul 2>nul
-if errorlevel 1 (
+set "NODE_BIN="
+if exist "runtime\node.exe" (
+  set "NODE_BIN=%CD%\runtime\node.exe"
+) else (
+  where node >nul 2>nul
+  if not errorlevel 1 set "NODE_BIN=node"
+)
+
+if not defined NODE_BIN (
   echo.
-  echo [ERROR] "node" was not found in PATH.
-  echo         Please install Node.js ^(v22 or newer^) from https://nodejs.org/ first.
+  echo [ERROR] "node" was not found in PATH and no bundled runtime\node.exe exists.
+  echo         Please install Node.js ^(v22 or newer^) from https://nodejs.org/ first,
+  echo         or download the Windows portable zip from GitHub Releases.
   echo.
   pause
   exit /b 1
 )
 
 if not exist "node_modules" (
+  if exist "runtime\node.exe" (
+    echo.
+    echo [ERROR] Portable package is incomplete: "node_modules" folder is missing.
+    echo         Please re-extract the full zip archive and retry.
+    echo.
+    pause
+    exit /b 1
+  )
   echo.
   echo [INFO] First-time launch detected: installing dependencies ^(npm install^)...
   echo.
@@ -40,7 +56,7 @@ if not exist "node_modules" (
   )
 )
 
-node "scripts\launch.mjs" %*
+"%NODE_BIN%" "scripts\launch.mjs" %*
 set "RC=%ERRORLEVEL%"
 
 if "%RC%"=="0" (

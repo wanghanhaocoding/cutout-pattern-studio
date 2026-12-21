@@ -1,0 +1,153 @@
+name: Release Windows Portable
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本号标签（例如 v0.1.0，留空则仅上传构建产物不创建 Release）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies & build frontend
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run unit checks
+        shell: pwsh
+        run: |
+          npm run verify:settings
+          npm run verify:square
+          npm run verify:swap
+
+      - name: Assemble Windows portable package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageRoot = Join-Path $PWD 'release-stage'
+          $pkgDir = Join-Path $stageRoot 'cutout-pattern-studio'
+          if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path (Join-Path $pkgDir 'runtime') -Force | Out-Null
+
+          # 复制与当前原生依赖（better-sqlite3 / sharp）完全同 ABI 的官方 Node 22 可执行文件
+          $nodeExe = (Get-Command node).Source
+          Copy-Item $nodeExe (Join-Path $pkgDir 'runtime\node.exe') -Force
+
+          foreach ($dir in @('server', 'scripts', 'dist')) {
+            Copy-Item (Join-Path $PWD $dir) (Join-Path $pkgDir $dir) -Recurse -Force
+          }
+          foreach ($file in @('package.json', 'package-lock.json', '启动.cmd', '停止.cmd', 'README.md', 'DISCLAIMER.md', 'LICENSE')) {
+            if (Test-Path (Join-Path $PWD $file)) {
+              Copy-Item (Join-Path $PWD $file) (Join-Path $pkgDir $file) -Force
+            }
+          }
+
+          # 只装生产依赖（排除 Vite / Tailwind / concurrently 等开发依赖，显著减小体积）
+          Push-Location $pkgDir
+          try {
+            npm ci --omit=dev
+          } finally {
+            Pop-Location
+          }
+
+      - name: Smoke-test portable single-process server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgDir = Join-Path $PWD 'release-stage\cutout-pattern-studio'
+          $nodeExe = Join-Path $pkgDir 'runtime\node.exe'
+          $env:PORT = '18787'
+          $proc = Start-Process -FilePath $nodeExe -ArgumentList 'server/api-server.mjs' -WorkingDirectory $pkgDir -PassThru -NoNewWindow
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $h = Invoke-RestMethod -Uri 'http://127.0.0.1:18787/api/health' -TimeoutSec 2
+                if ($h.ok -eq $true) { $ok = $true; break }
+              } catch {}
+            }
+            if (-not $ok) { throw 'Portable server failed to become healthy' }
+
+            $html = (Invoke-WebRequest -Uri 'http://127.0.0.1:18787/' -UseBasicParsing -TimeoutSec 5).Content
+            if ($html -notmatch '<div id="app">') { throw 'Frontend index.html was not served by portable server' }
+
+            $spa = (Invoke-WebRequest -Uri 'http://127.0.0.1:18787/pod/cutout' -UseBasicParsing -TimeoutSec 5).Content
+            if ($spa -notmatch '<div id="app">') { throw 'SPA fallback route failed' }
+
+            $hs = Invoke-RestMethod -Uri 'http://127.0.0.1:18787/api/handshake' -TimeoutSec 5
+            if (-not $hs.token) { throw 'Handshake failed' }
+
+            Write-Host 'Portable smoke test PASSED!'
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            Remove-Item (Join-Path $pkgDir 'data') -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $pkgDir 'logs') -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Create release zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipPath = Join-Path $PWD 'cutout-pattern-studio-windows-x64.zip'
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path (Join-Path $PWD 'release-stage\cutout-pattern-studio') -DestinationPath $zipPath -CompressionLevel Optimal
+          $sizeMb = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+          Write-Host "Built $zipPath ($sizeMb MB)"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cutout-pattern-studio-windows-x64
+          path: cutout-pattern-studio-windows-x64.zip
+
+      - name: Resolve release tag
+        id: rel
+        shell: pwsh
+        run: |
+          $tag = ''
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $tag = '${{ github.ref_name }}'
+          } elseif ('${{ inputs.tag }}'.Trim()) {
+            $tag = '${{ inputs.tag }}'.Trim()
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish GitHub Release
+        if: steps.rel.outputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: ${{ steps.rel.outputs.tag }}（Windows 绿色免安装版）
+          generate_release_notes: true
+          body: |
+            ## Windows 绿色免安装版（免装 Node.js，零配置开箱即用）
+
+            1. 下载下方 **`cutout-pattern-studio-windows-x64.zip`** 并解压到任意英文/中文目录；
+            2. 双击 **`启动.cmd`**（如 Windows 弹出 SmartScreen 提示，点「更多信息 → 仍要运行」）；
+            3. 浏览器自动打开工作台后，点击顶部 **「打开豆包扫码登录」** 扫码一次，即可直接拖图 **批量抠图** 或 **场景换图**（无需填写任何 API Key）；
+            4. 退出时双击 **`停止.cmd`**。
+
+            > 进阶功能（外部 VLM API 看图反推、双豆包账号加速、淘金出海订单拉取）均可随时在右上角 **「设置」** 页开启。
+          files: |
+            cutout-pattern-studio-windows-x64.zip
